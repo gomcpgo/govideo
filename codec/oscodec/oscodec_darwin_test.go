@@ -574,10 +574,15 @@ func TestPictures(t *testing.T) {
 // own needs an encoder the system does not lend this package: the pipeline's
 // tests decode one.)
 //
-// What the system puts below the 8 bits is its own business. The hardware
-// decoder of an Apple silicon Mac leaves zeros (0x10 becomes 0x1000); where
-// the picture is widened in software, as on an Intel Mac and in the virtual
-// machines CI runs on, the sample is repeated (0x1010).
+// How the system widens a sample is its own business, and it has been seen
+// to do it three ways. An Apple silicon Mac gives black as 0x1000 and luma
+// within three quarters of an 8-bit step of the 8-bit picture. An Intel Mac
+// repeats the sample in the low byte (0x10 becomes 0x1010), which is half a
+// step off on average. The Apple silicon virtual machine CI runs on converts
+// the picture in software and is not exact: a chroma sample of 0x7e came out
+// as 0x7f80, a step and a half away. So a sample may be a few steps off and
+// a plane one step on average; a row or a plane read from the wrong place
+// puts the luma, a ramp, tens of steps off everywhere.
 func TestDeepPictures(t *testing.T) {
 	if err := Load(); err != nil {
 		t.Skipf("frameworks unavailable: %v", err)
@@ -627,13 +632,26 @@ func TestDeepPictures(t *testing.T) {
 			len(wide.Y) != w*h || len(wide.Cb) != len(frame.Cb) || len(wide.Cr) != len(frame.Cr) {
 			t.Fatalf("deep frame is %dx%d, depth %d, matrix %d, full range %t", wide.Width, wide.Height, wide.Depth, wide.Matrix, wide.FullRange)
 		}
-		// The system may round where it widens, and fill the bits below:
-		// a sample is within one 8-bit step.
+		// No sample more than four 8-bit steps from its 8-bit twin, and the
+		// plane one step off at most on average.
 		check := func(name string, deep []uint16, flat []byte) {
+			var sum, worst int
 			for j, v := range deep {
-				if d := int(v) - int(flat[j])<<8; d < -256 || d > 256 {
+				d := int(v) - int(flat[j])<<8
+				if d < 0 {
+					d = -d
+				}
+				if d > 4<<8 {
 					t.Fatalf("picture %d, %s sample %d: %#04x in 10 bits, %#02x in 8", i, name, j, v, flat[j])
 				}
+				sum, worst = sum+d, max(worst, d)
+			}
+			mean := float64(sum) / float64(len(deep)) / 256
+			if i == 0 {
+				t.Logf("%s: the 10-bit samples are %.3f of an 8-bit step from the 8-bit ones on average, %.2f at most", name, mean, float64(worst)/256)
+			}
+			if mean > 1 {
+				t.Fatalf("picture %d, %s: %.2f of a step from the 8-bit picture on average", i, name, mean)
 			}
 		}
 		check("Y", wide.Y, frame.Y)
