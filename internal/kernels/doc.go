@@ -12,5 +12,6 @@
 // name in the shared file and reaches them through an unexported function
 // that each build defines once.
 //
-// With vector versions so far: the scaler's two filters (scale_*.go).
+// With vector versions so far: the scaler's two filters (scale_*.go) and the
+// two blends (blend_*.go).
 package kernels
