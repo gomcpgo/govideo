@@ -106,7 +106,9 @@ type segment struct {
 	fit process.FitMode
 
 	// The picture of a clip is fitted to the canvas when its source frame
-	// changes; fitted is that picture, of source frame fitSeq.
+	// changes; fitted is that picture, of source frame fitSeq. Each is
+	// written over the one before.
+	fitter process.Fitter
 	fitted *codec.VideoFrame
 	fitSeq int64
 
@@ -141,7 +143,7 @@ func (sg *segment) picture(n int64) (*codec.VideoFrame, int64, error) {
 			return nil, 0, err
 		}
 		if sg.fitted == nil || seq != sg.fitSeq {
-			sg.fitted, sg.fitSeq = process.Fit(src, sg.cv.Width, sg.cv.Height, sg.fit, sg.cv.Background), seq
+			sg.fitted, sg.fitSeq = sg.fitter.Fit(sg.fitted, src, sg.cv.Width, sg.cv.Height, sg.fit, sg.cv.Background), seq
 		}
 		return sg.fitted, seq, nil
 	case sg.gen != nil:
@@ -194,4 +196,7 @@ func (sg *segment) done() {
 	if sg.video != nil {
 		sg.video.close()
 	}
+	// The fitted picture and the scaler's memory are not kept for the rest
+	// of the export. (A sink that repeats the last picture holds it itself.)
+	sg.fitted, sg.fitter = nil, process.Fitter{}
 }

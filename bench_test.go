@@ -127,3 +127,28 @@ func BenchmarkCuts(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkExport exports each file whole onto a 1280x720 canvas with the
+// default profile, and reports the time per output frame: decoding, fitting
+// to the canvas and encoding together, as a user waits for them.
+func BenchmarkExport(b *testing.B) {
+	ctx := context.Background()
+	for _, path := range benchClips(b) {
+		b.Run(filepath.Base(path), func(b *testing.B) {
+			out := filepath.Join(b.TempDir(), "out.mp4")
+			var frames int64
+			start := time.Now()
+			for i := 0; i < b.N; i++ {
+				tl := NewTimeline(Canvas{Width: 1280, Height: 720, FrameRate: R(30, 1)})
+				tl.AddClip(path, ClipOptions{})
+				err := tl.Export(ctx, out, ExportOptions{Progress: func(p Progress) { frames = max(frames, int64(i)*p.TotalFrames+p.Frame) }})
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			if frames > 0 {
+				b.ReportMetric(float64(time.Since(start).Microseconds())/1000/float64(frames), "ms/frame")
+			}
+		})
+	}
+}
