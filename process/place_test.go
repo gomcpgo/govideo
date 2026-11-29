@@ -1,6 +1,7 @@
 package process
 
 import (
+	"image"
 	"image/color"
 	"math"
 	"math/rand"
@@ -324,4 +325,43 @@ func BenchmarkScale(b *testing.B) {
 			}
 		})
 	}
+}
+
+// BenchmarkColor times the colour conversions on a 1080p picture: a frame
+// of another matrix and range to the working format (every picture of a
+// BT.601 or full-range clip), an RGBA image to a frame (a still, a frame of
+// the test card) and a frame to an RGBA image (Frame).
+func BenchmarkColor(b *testing.B) {
+	src := randomFrame(1920, 1080, 11)
+	src.Matrix, src.FullRange = 6, true
+	img := image.NewRGBA(image.Rect(0, 0, 1920, 1080))
+	rand.New(rand.NewSource(12)).Read(img.Pix)
+	b.Run("to709", func(b *testing.B) {
+		var into *codec.VideoFrame
+		b.ReportAllocs()
+		for b.Loop() {
+			into = ConvertTo709LimitedInto(into, src)
+		}
+	})
+	b.Run("fromRGBA", func(b *testing.B) {
+		for b.Loop() {
+			FromImage(img)
+		}
+	})
+	// A picture whose colours a display can show, as real ones are: 2x2
+	// blocks of one colour. (Random samples are mostly not colours at all;
+	// the scalar code clips them with branches it cannot predict, and
+	// takes three times as long.)
+	for i := 0; i < len(img.Pix); i += 8 {
+		copy(img.Pix[i+4:i+8], img.Pix[i:i+4])
+	}
+	for y := 1; y < 1080; y += 2 {
+		copy(img.Pix[y*img.Stride:(y+1)*img.Stride], img.Pix[(y-1)*img.Stride:])
+	}
+	shown := FromImage(img)
+	b.Run("toRGBA", func(b *testing.B) {
+		for b.Loop() {
+			ToRGBA(shown)
+		}
+	})
 }

@@ -30,6 +30,7 @@ func (MJPEGDecoder) Decode(p []byte) (*codec.VideoFrame, error) {
 type MJPEGEncoder struct {
 	Quality int // 1..100; 0 selects 90
 	conv    *kernels.YUVConv
+	img     *image.YCbCr // the picture as JPEG holds it, kept from frame to frame
 	buf     bytes.Buffer
 }
 
@@ -42,7 +43,10 @@ func (e *MJPEGEncoder) Encode(f *codec.VideoFrame) ([]byte, error) {
 		e.conv = &c
 	}
 	cw, ch := f.ChromaSize()
-	img := image.NewYCbCr(image.Rect(0, 0, f.Width, f.Height), image.YCbCrSubsampleRatio420)
+	if e.img == nil || e.img.Rect.Dx() != f.Width || e.img.Rect.Dy() != f.Height {
+		e.img = image.NewYCbCr(image.Rect(0, 0, f.Width, f.Height), image.YCbCrSubsampleRatio420)
+	}
+	img := e.img
 	for y := 0; y < f.Height; y++ {
 		c := (y / 2) * f.CStride
 		kernels.ConvertLumaRow(img.Y[y*img.YStride:], f.Y[y*f.YStride:], f.Cb[c:], f.Cr[c:], f.Width, e.conv)

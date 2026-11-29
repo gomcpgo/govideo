@@ -36,8 +36,9 @@ func FitSize(srcW, srcH, canvasW, canvasH int, mode FitMode) (w, h float64) {
 // zero value is ready to use, and it must not be used by two goroutines at
 // once.
 type Placer struct {
-	mid []byte
-	acc []int32
+	conv *codec.VideoFrame // a picture of another matrix or range, converted
+	mid  []byte
+	acc  []int32
 }
 
 // Place draws f on a canvasW×canvasH canvas of colour bg (nil is black),
@@ -60,7 +61,7 @@ func (p *Placer) Place(into, f *codec.VideoFrame, canvasW, canvasH int, x, y, w,
 		math.IsInf(w, 0) || math.IsInf(h, 0) || math.IsNaN(x) || math.IsNaN(y) || math.IsInf(x, 0) || math.IsInf(y, 0) {
 		return into
 	}
-	f = ConvertTo709Limited(f)
+	f = convertKeeping(&p.conv, f)
 	p.plane(into.Y, into.YStride, canvasW, canvasH, f.Y, f.YStride, f.Width, f.Height, x, y, w, h, by)
 	// The chroma planes hold one sample for two luma samples each way, and
 	// one more than half when the size is odd; they cover that much more of

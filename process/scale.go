@@ -118,6 +118,7 @@ func makeFilterAt(srcN, d0, d1 int, off, size float64) resampleFilter {
 // once the first of its size has been fitted. The zero value is ready to
 // use; a Fitter must not be used by two goroutines at once.
 type Fitter struct {
+	conv    *codec.VideoFrame // a picture of another matrix or range, converted
 	mid     []byte
 	acc     []int32
 	filters []fitFilter
@@ -263,7 +264,7 @@ func (ft *Fitter) Fit(into, f *codec.VideoFrame, canvasW, canvasH int, mode FitM
 		fillFrame(into, by, bcb, bcr)
 		return into
 	}
-	f = ConvertTo709Limited(f)
+	f = convertKeeping(&ft.conv, f)
 	// The picture is scaled to tw×th; the w×h samples of that from (sx, sy)
 	// go to (dx, dy) of the canvas. The offsets are even, so that the 4:2:0
 	// chroma planes line up.
