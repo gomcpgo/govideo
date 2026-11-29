@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/gomcpgo/govideo/codec/oscodec"
+	"github.com/gomcpgo/govideo/internal/kernels"
 )
 
 // CodecID names a codec, using ffprobe's vocabulary ("h264", "hevc", "av1",
@@ -194,14 +195,14 @@ type BuildInfoT struct {
 	GoVersion string
 	GOOS      string
 	GOARCH    string
-	SIMD      bool // built with GOEXPERIMENT=simd and SIMD kernels compiled in
+	SIMD      bool // vector kernels run: built with GOEXPERIMENT=simd, and the processor has what they need
 	OSBackend bool // an operating-system codec backend is present
 }
 
 // BuildInfo reports the Go version, SIMD state and OS backend presence.
 func BuildInfo() BuildInfoT {
 	return BuildInfoT{GoVersion: runtime.Version(), GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
-		OSBackend: oscodec.Load() == nil}
+		SIMD: kernels.Vector(), OSBackend: oscodec.Load() == nil}
 }
 
 func init() {

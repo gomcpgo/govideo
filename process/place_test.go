@@ -303,3 +303,25 @@ func BenchmarkBlend(b *testing.B) {
 		}
 	})
 }
+
+// BenchmarkScale times Scale on whole frames: the sizes a phone or camera
+// clip is reduced by for a 1080p or a small canvas, and one enlargement.
+func BenchmarkScale(b *testing.B) {
+	for _, c := range []struct {
+		name           string
+		sw, sh, dw, dh int
+	}{
+		{"2160p-1080p", 3840, 2160, 1920, 1080},
+		{"1080p-720p", 1920, 1080, 1280, 720},
+		{"1080p-360p", 1920, 1080, 640, 360},
+		{"720p-1080p", 1280, 720, 1920, 1080},
+	} {
+		src := randomFrame(c.sw, c.sh, 11)
+		b.Run(c.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				Scale(src, c.dw, c.dh)
+			}
+		})
+	}
+}
