@@ -8,6 +8,14 @@ go get github.com/gomcpgo/govideo
 
 Requires Go 1.27 or later. No cgo.
 
+**A faster build.** Scaling is the largest share of the package's own work in most exports, and it has vector code (NEON on arm64, AVX2 on amd64) that the Go toolchain compiles only when asked, because the `simd/archsimd` package it is written with is still an experiment:
+
+```
+GOEXPERIMENT=simd go build ./...
+```
+
+Scaling is then about three times as fast, and an export that reduces a 4K or 1080p clip takes a quarter to a half less time (measured on an Apple M1 Pro). The pictures are the same, byte for byte, as the default build's. `govideo.BuildInfo().SIMD` reports whether the vector code is in use.
+
 > **Status: phase 1 in progress.** On **macOS**, H.264, HEVC and AAC are decoded through the system codecs (VideoToolbox, AudioToolbox), and the widely playable **H.264 + AAC** export works. On Windows the system codec backend is not written yet, and Linux has no system codecs, so there only Motion JPEG, LPCM, MP3 and FLAC input work for now, with FLAC as an audio output. The native VP8/VP9/AV1/Opus codecs are not written yet. See [Roadmap](#roadmap).
 
 ## Inspecting media: `videoprobe`
@@ -128,7 +136,7 @@ No FFmpeg/libav code is used. FFmpeg and ffprobe binaries are run only by the te
 | Phase | Adds |
 |---|---|
 | 0 (done) | Containers, `videoprobe`, timeline, scaling, stills, LPCM audio mixing, soft captions, codec registry, test oracle |
-| 1 (in progress) | Done: macOS system codecs (H.264, HEVC decode, AAC), H.264 + AAC export, generated segments, AVI input, deinterlacing of H.264, fades, crossfades, pan and zoom on stills, single frames (`Frame`), MP3 in `videoprobe`, audio-only export (`ExportAudio`), a native FLAC encoder, native MP3 and FLAC decoders, HDR to SDR tone mapping. To do: Windows system codecs, native Opus/VP8/VP9 decoders, burned-in captions |
+| 1 (in progress) | Done: macOS system codecs (H.264, HEVC decode, AAC), H.264 + AAC export, generated segments, AVI input, deinterlacing of H.264, fades, crossfades, pan and zoom on stills, single frames (`Frame`), MP3 in `videoprobe`, audio-only export (`ExportAudio`), a native FLAC encoder, native MP3 and FLAC decoders, HDR to SDR tone mapping, a vector scaler. To do: Windows system codecs, native Opus/VP8/VP9 decoders, burned-in captions |
 | 2 | Native AV1 decoder and encoder, Opus encoder, AV1 + Opus export, Linux end to end |
 | 3 | MPEG-TS, interlaced sources in other codecs, AC-3, ProRes via macOS, and other archive formats |
 | 4 | SIMD and encoder efficiency |
@@ -148,6 +156,8 @@ go run ./internal/testreport ./...
 ```
 
 It takes the arguments of `go test`. With `GOVIDEO_ORACLE_STRICT=1` a test that would skip for want of ffmpeg fails instead; CI sets it on Linux and macOS.
+
+CI runs the suite three ways on each platform: as above, with `GOEXPERIMENT=simd` (the vector kernels, which are held to the scalar ones bit for bit), and with `-tags purego`.
 
 Test media is generated at test time and never committed, apart from two WebP stills of a few hundred bytes written out in `webp_test.go`.
 

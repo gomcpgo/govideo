@@ -839,3 +839,42 @@ func TestFromVideoNYCbCrA(t *testing.T) {
 		t.Error("empty image")
 	}
 }
+
+// TestFitterMatchesFit: a Fitter that writes one picture over another, of
+// other sizes and shapes and in every mode, gives what Fit gives for each on
+// its own. The frame handed back holds the picture before, so a part of the
+// canvas left unwritten would show.
+func TestFitterMatchesFit(t *testing.T) {
+	var bg color.Color = color.RGBA{200, 30, 90, 255}
+	var ft Fitter
+	var into *codec.VideoFrame
+	n := 0
+	for round := 0; round < 2; round++ {
+		for _, s := range [][2]int{{64, 48}, {65, 49}, {200, 120}, {17, 9}, {3, 2}, {48, 64}, {120, 120}} {
+			src := randomFrame(s[0], s[1], int64(s[0]*7+s[1]))
+			src.FullRange = s[0] == 200
+			for _, c := range [][2]int{{64, 48}, {65, 49}, {1, 1}, {3, 5}, {128, 72}, {127, 73}, {180, 320}, {101, 99}, {640, 2}, {0, 10}, {200, 120}} {
+				for _, mode := range []FitMode{Contain, Cover, Stretch} {
+					want := Fit(src, c[0], c[1], mode, bg)
+					into = ft.Fit(into, src, c[0], c[1], mode, bg)
+					if into.Width != want.Width || into.Height != want.Height || into.YStride != want.YStride ||
+						into.CStride != want.CStride || into.Matrix != want.Matrix || into.FullRange != want.FullRange ||
+						!bytes.Equal(into.Y, want.Y) || !bytes.Equal(into.Cb, want.Cb) || !bytes.Equal(into.Cr, want.Cr) {
+						t.Fatalf("%dx%d on %dx%d, mode %d: the reused frame differs from Fit's", s[0], s[1], c[0], c[1], mode)
+					}
+					n++
+				}
+			}
+		}
+	}
+	// The same picture again and again allocates nothing: the frame, the
+	// working memory and the filters are all kept.
+	src := randomFrame(320, 180, 5)
+	into = ft.Fit(into, src, 128, 96, Contain, bg)
+	if a := testing.AllocsPerRun(20, func() { into = ft.Fit(into, src, 128, 96, Contain, bg) }); a != 0 {
+		t.Errorf("fitting a picture of the size of the last makes %.0f allocations", a)
+	}
+	if n == 0 {
+		t.Fatal("nothing compared")
+	}
+}
