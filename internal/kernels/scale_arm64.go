@@ -24,8 +24,11 @@ func dot8(v, x archsimd.Int16x8) archsimd.Int32x4 {
 }
 
 // narrow4 rounds four sums, clips them and returns them as four bytes.
-func narrow4(r archsimd.Int32x4) uint32 {
-	r = r.Add(archsimd.BroadcastInt32x4(filterRound)).ShiftAllRight(FilterShift)
+// round is filterRound in every lane and down is -FilterShift, the shift as
+// a vector: both are made before the loop, because ShiftAllRight makes its
+// vector at every use.
+func narrow4(r, round, down archsimd.Int32x4) uint32 {
+	r = r.Add(round).Shift(down)
 	return r.SaturateToUint16().SaturateToUint8().ReshapeToUint32s().GetElem(0)
 }
 
@@ -50,6 +53,8 @@ func resampleH(dst, src []byte, start []int32, w []int16, taps int) {
 	}
 	mask := archsimd.LoadInt16x8(tapMask[taps&7][:])
 	need := max(span, 16) // the source bytes read for one sample
+	round := archsimd.BroadcastInt32x4(filterRound)
+	down := archsimd.BroadcastInt32x4(-FilterShift)
 	i := 0
 	for ; i+4 <= n; i += 4 {
 		st0, st1, st2, st3 := int(start[i]), int(start[i+1]), int(start[i+2]), int(start[i+3])
@@ -101,7 +106,7 @@ func resampleH(dst, src []byte, start []int32, w []int16, taps int) {
 			s3 = s3.Add(dot8(bytes8(p3[g:]), archsimd.LoadInt16x8(w3[g:]).And(mask)))
 		}
 		r := s0.ConcatAddPairs(s1).ConcatAddPairs(s2.ConcatAddPairs(s3))
-		binary.LittleEndian.PutUint32(dst[i:], narrow4(r))
+		binary.LittleEndian.PutUint32(dst[i:], narrow4(r, round, down))
 	}
 	if i < n {
 		resampleHScalar(dst[i:], src, start[i:], w[i*taps:], taps)
@@ -113,6 +118,7 @@ func resampleH(dst, src []byte, start []int32, w []int16, taps int) {
 func resampleV(dst, src []byte, stride, width, start int, w []int16, acc []int32) {
 	dst = dst[:width]
 	round := archsimd.BroadcastInt32x4(filterRound)
+	down := archsimd.BroadcastInt32x4(-FilterShift)
 	x := 0
 	for ; x+16 <= width; x += 16 {
 		a0, a1, a2, a3 := round, round, round, round
@@ -131,10 +137,10 @@ func resampleV(dst, src []byte, stride, width, start int, w []int16, acc []int32
 		}
 		// Each sum to a byte, clipped: 32 bits to 16 and 16 to 8, both
 		// saturating, the halves put side by side.
-		p0 := a0.ShiftAllRight(FilterShift).SaturateToUint16().ReshapeToUint64s()
-		p1 := a1.ShiftAllRight(FilterShift).SaturateToUint16().ReshapeToUint64s()
-		p2 := a2.ShiftAllRight(FilterShift).SaturateToUint16().ReshapeToUint64s()
-		p3 := a3.ShiftAllRight(FilterShift).SaturateToUint16().ReshapeToUint64s()
+		p0 := a0.Shift(down).SaturateToUint16().ReshapeToUint64s()
+		p1 := a1.Shift(down).SaturateToUint16().ReshapeToUint64s()
+		p2 := a2.Shift(down).SaturateToUint16().ReshapeToUint64s()
+		p3 := a3.Shift(down).SaturateToUint16().ReshapeToUint64s()
 		b0 := p0.InterleaveLo(p1).ReshapeToUint16s().SaturateToUint8().ReshapeToUint64s()
 		b1 := p2.InterleaveLo(p3).ReshapeToUint16s().SaturateToUint8().ReshapeToUint64s()
 		b0.InterleaveLo(b1).ReshapeToUint8s().Store(dst[x:])
