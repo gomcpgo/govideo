@@ -36,23 +36,40 @@ func lumaWeights(matrix, height int) (kr, kb float64, is709 bool) {
 // ConvertTo709Limited converts a frame from its tagged matrix and range to
 // BT.709 limited range. A frame already in that format is returned as is.
 func ConvertTo709Limited(f *codec.VideoFrame) *codec.VideoFrame {
+	return ConvertTo709LimitedInto(nil, f)
+}
+
+// ConvertTo709LimitedInto is ConvertTo709Limited with the converted picture
+// written to into, which is reused when it is large enough (it may be nil)
+// and returned: handing back the frame of the last picture keeps a clip in
+// another format from allocating a frame for every picture. A frame that is
+// already BT.709 limited range is returned as it is, or as a frame that
+// shares its planes, and into is then left alone. into must not be f.
+func ConvertTo709LimitedInto(into, f *codec.VideoFrame) *codec.VideoFrame {
+	out, _ := convertInto(into, f)
+	return out
+}
+
+// convertInto is ConvertTo709LimitedInto; used says whether the result is
+// the frame into was made into, and not f or a view of it.
+func convertInto(into, f *codec.VideoFrame) (out *codec.VideoFrame, used bool) {
 	if f == nil {
-		return nil
+		return nil, false
 	}
 	kr, kb, is709 := lumaWeights(f.Matrix, f.Height)
 	if is709 && !f.FullRange {
 		if f.Matrix == 1 {
-			return f
+			return f, false
 		}
 		g := *f // same planes, explicit tag
 		g.Matrix = 1
-		return &g
+		return &g, false
 	}
 	c := kernels.NewYUVConv(kr, kb, f.FullRange, kr709, kb709, false)
-	out := codec.NewVideoFrame(f.Width, f.Height)
+	out = into.Reuse(f.Width, f.Height)
 	cw, ch := f.ChromaSize()
 	if f.Width == 0 || f.Height == 0 {
-		return out
+		return out, true
 	}
 	for y := 0; y < f.Height; y++ {
 		cy := y >> 1
@@ -62,6 +79,17 @@ func ConvertTo709Limited(f *codec.VideoFrame) *codec.VideoFrame {
 	for y := 0; y < ch; y++ {
 		kernels.ConvertChromaRow(out.Cb[y*out.CStride:], out.Cr[y*out.CStride:],
 			f.Cb[y*f.CStride:], f.Cr[y*f.CStride:], cw, &c)
+	}
+	return out, true
+}
+
+// convertKeeping converts f as ConvertTo709Limited does, into the frame
+// *scratch, which it keeps for the next picture. The result is valid until
+// then.
+func convertKeeping(scratch **codec.VideoFrame, f *codec.VideoFrame) *codec.VideoFrame {
+	out, used := convertInto(*scratch, f)
+	if used {
+		*scratch = out
 	}
 	return out
 }

@@ -55,7 +55,11 @@ func NewRGBToYUV(kr, kb float64, full bool) RGBToYUV {
 }
 
 // RGBAToYRow converts n RGBX pixels (4 bytes each, alpha ignored) to luma.
-func RGBAToYRow(dst []byte, rgba []byte, n int, c *RGBToYUV) {
+func RGBAToYRow(dst []byte, rgba []byte, n int, c *RGBToYUV) { rgbaToYRow(dst, rgba, n, c) }
+
+// rgbaToYRowScalar is RGBAToYRow one pixel at a time: the definition of the
+// result, as the other functions of this file named so are of theirs.
+func rgbaToYRowScalar(dst []byte, rgba []byte, n int, c *RGBToYUV) {
 	rgba = rgba[:n*4]
 	dst = dst[:n]
 	for i := range dst {
@@ -67,6 +71,10 @@ func RGBAToYRow(dst []byte, rgba []byte, n int, c *RGBToYUV) {
 // RGBAToCbCrRow converts two RGBX rows of w pixels to one 4:2:0 chroma row
 // of (w+1)/2 samples by averaging each 2x2 block. row1 may alias row0.
 func RGBAToCbCrRow(dstCb, dstCr []byte, row0, row1 []byte, w int, c *RGBToYUV) {
+	rgbaToCbCrRow(dstCb, dstCr, row0, row1, w, c)
+}
+
+func rgbaToCbCrRowScalar(dstCb, dstCr []byte, row0, row1 []byte, w int, c *RGBToYUV) {
 	cw := (w + 1) / 2
 	const sh = ColorShift + 2
 	const rnd = 1 << (sh - 1)
@@ -108,6 +116,10 @@ func NewYUVToRGB(kr, kb float64, full bool) YUVToRGB {
 // YUVToRGBARow converts n luma samples with 4:2:0 chroma (nearest sample)
 // to opaque RGBA.
 func YUVToRGBARow(dst []byte, y, cb, cr []byte, n int, c *YUVToRGB) {
+	yuvToRGBARow(dst, y, cb, cr, n, c)
+}
+
+func yuvToRGBARowScalar(dst []byte, y, cb, cr []byte, n int, c *YUVToRGB) {
 	for i := 0; i < n; i++ {
 		l := (int32(y[i])-c.YOff)*c.YMul + colorRound
 		u := int32(cb[i>>1]) - 128
@@ -155,9 +167,69 @@ func NewYUVConv(srcKr, srcKb float64, srcFull bool, dstKr, dstKb float64, dstFul
 	return c
 }
 
+// The vector versions of these kernels multiply a sample by a coefficient
+// in 16 bits to a product of 32, and add the offsets and the rounding in as
+// one constant before the shift. That gives the scalar code's bytes when no
+// sum can pass 32 bits, which is so when every coefficient fits 16 and every
+// offset 8: what the constructors above make, for any matrix and range. The
+// methods below say whether a set of coefficients is of that kind; one that
+// is not goes to the scalar code.
+
+func fits16(v ...int32) bool {
+	for _, x := range v {
+		if x != int32(int16(x)) {
+			return false
+		}
+	}
+	return true
+}
+
+func fits8(v ...int32) bool {
+	for _, x := range v {
+		if x < 0 || x > 255 {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *RGBToYUV) small() bool {
+	return fits16(c.YR, c.YG, c.YB, c.CbR, c.CbG, c.CbB, c.CrR, c.CrG, c.CrB) && fits8(c.YOff)
+}
+
+// small also takes a blue coefficient of up to twice what fits 16 bits,
+// which every format has: it is used as two halves (blueHalves).
+func (c *YUVToRGB) small() bool {
+	b1, b2 := c.blueHalves()
+	return fits16(c.YMul, c.RCr, c.GCb, c.GCr, b1, b2) && fits8(c.YOff)
+}
+
+// blueHalves returns two numbers that add up to BCb.
+func (c *YUVToRGB) blueHalves() (int32, int32) { return c.BCb >> 1, c.BCb - c.BCb>>1 }
+
+// lumaConst is the constant of a sample's luma term, YMul*y + lumaConst, to
+// which the chroma terms of the three components are added: each a
+// coefficient times a chroma sample, less 128 times the coefficient.
+func (c *YUVToRGB) lumaConst() int32 { return colorRound - c.YOff*c.YMul }
+
+func (c *YUVConv) small() bool {
+	return fits16(c.A00, c.A01, c.A02, c.A11, c.A12, c.A21, c.A22) && fits8(c.SrcYOff, c.DstYOff)
+}
+
+// lumaConst is the constant of a converted luma sample, which is then
+// (A00*y + A01*cb + A02*cr + lumaConst) >> ColorShift, clipped; and
+// chromaConst that of a chroma sample made with the coefficients a and b.
+func (c *YUVConv) lumaConst() int32 {
+	return colorRound + c.DstYOff<<ColorShift - c.A00*c.SrcYOff - 128*(c.A01+c.A02)
+}
+
+func chromaConst(a, b int32) int32 { return colorRound + 128<<ColorShift - 128*(a+b) }
+
 // ConvertLumaRow converts n luma samples; cb and cr are the co-sited 4:2:0
 // chroma rows of the source.
-func ConvertLumaRow(dst, y, cb, cr []byte, n int, c *YUVConv) {
+func ConvertLumaRow(dst, y, cb, cr []byte, n int, c *YUVConv) { convertLumaRow(dst, y, cb, cr, n, c) }
+
+func convertLumaRowScalar(dst, y, cb, cr []byte, n int, c *YUVConv) {
 	for i := 0; i < n; i++ {
 		u := int32(cb[i>>1]) - 128
 		v := int32(cr[i>>1]) - 128
@@ -167,6 +239,10 @@ func ConvertLumaRow(dst, y, cb, cr []byte, n int, c *YUVConv) {
 
 // ConvertChromaRow converts n chroma sample pairs.
 func ConvertChromaRow(dstCb, dstCr, cb, cr []byte, n int, c *YUVConv) {
+	convertChromaRow(dstCb, dstCr, cb, cr, n, c)
+}
+
+func convertChromaRowScalar(dstCb, dstCr, cb, cr []byte, n int, c *YUVConv) {
 	for i := 0; i < n; i++ {
 		u := int32(cb[i]) - 128
 		v := int32(cr[i]) - 128

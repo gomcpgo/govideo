@@ -874,7 +874,49 @@ func TestFitterMatchesFit(t *testing.T) {
 	if a := testing.AllocsPerRun(20, func() { into = ft.Fit(into, src, 128, 96, Contain, bg) }); a != 0 {
 		t.Errorf("fitting a picture of the size of the last makes %.0f allocations", a)
 	}
+	// And so does a picture that has to be converted on its way: the
+	// converted picture is kept too.
+	src.Matrix, src.FullRange = 6, true
+	into = ft.Fit(into, src, 128, 96, Contain, bg)
+	if a := testing.AllocsPerRun(20, func() { into = ft.Fit(into, src, 128, 96, Contain, bg) }); a != 0 {
+		t.Errorf("fitting a BT.601 full-range picture of the size of the last makes %.0f allocations", a)
+	}
 	if n == 0 {
 		t.Fatal("nothing compared")
+	}
+}
+
+// TestConvertInto checks that a picture converted into a frame handed back
+// is the picture ConvertTo709Limited gives, whatever the frame held and
+// whatever its size was, that a frame of the size allocates nothing, and
+// that a picture that needs no conversion leaves the frame alone.
+func TestConvertInto(t *testing.T) {
+	var into *codec.VideoFrame
+	for i, s := range [][2]int{{64, 48}, {65, 49}, {200, 120}, {17, 9}, {3, 2}, {1, 1}, {0, 0}, {120, 121}, {64, 48}} {
+		src := randomFrame(s[0], s[1], int64(i))
+		src.Matrix, src.FullRange = []int{6, 1, 9, 5, 2}[i%5], i%2 == 0
+		want := ConvertTo709Limited(src)
+		got := ConvertTo709LimitedInto(into, src)
+		if got.Matrix != 1 || got.FullRange || !sameFrame(got, want) {
+			t.Fatalf("%dx%d, matrix %d, full range %v: the reused frame differs", s[0], s[1], src.Matrix, src.FullRange)
+		}
+		if len(got.Y) > 0 && len(src.Y) > 0 && &got.Y[0] != &src.Y[0] {
+			into = got
+		}
+	}
+	src := randomFrame(320, 180, 3)
+	src.Matrix, src.FullRange = 6, true
+	into = ConvertTo709LimitedInto(into, src)
+	if a := testing.AllocsPerRun(20, func() { into = ConvertTo709LimitedInto(into, src) }); a != 0 {
+		t.Errorf("converting a picture of the size of the last makes %.0f allocations", a)
+	}
+	// Nothing to convert: the picture itself, and the frame untouched.
+	keep := bytes.Clone(into.Y)
+	same := randomFrame(320, 180, 4)
+	if got := ConvertTo709LimitedInto(into, same); got != same || !bytes.Equal(into.Y, keep) {
+		t.Error("a BT.709 limited-range picture was not returned as it is, or the frame was written")
+	}
+	if ConvertTo709LimitedInto(into, nil) != nil {
+		t.Error("no picture did not give none")
 	}
 }
