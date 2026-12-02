@@ -50,13 +50,3 @@ func SoftClip(s []float32) {
 		s[i] = float32(a)
 	}
 }
-
-// DotInterleaved returns sum_k w[k] * x[k*channels+ch].
-func DotInterleaved(x []float32, w []float32, channels, ch int) float32 {
-	var acc float32
-	x = x[ch:]
-	for k, wk := range w {
-		acc += wk * x[k*channels]
-	}
-	return acc
-}

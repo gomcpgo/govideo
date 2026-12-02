@@ -70,13 +70,13 @@ func TestResampleKernels(t *testing.T) {
 }
 
 func TestAudioKernels(t *testing.T) {
-	x := []float32{1, 10, 2, 20, 3, 30}
+	x, y := []float32{1, 2, 3}, []float32{10, 20, 30}
 	w := []float32{1, 2, 3}
-	if got := DotInterleaved(x, w, 2, 0); got != 14 {
-		t.Errorf("dot ch0 = %g", got)
+	if got := Dot(x, w); got != 14 {
+		t.Errorf("dot = %g", got)
 	}
-	if got := DotInterleaved(x, w, 2, 1); got != 140 {
-		t.Errorf("dot ch1 = %g", got)
+	if l, r := Dot2(x, y, w); l != 14 || r != 140 {
+		t.Errorf("dot of two rows = %g %g", l, r)
 	}
 	s := []float32{2, -4}
 	Gain(s, 0.25)

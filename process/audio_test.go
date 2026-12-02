@@ -158,14 +158,56 @@ func TestResamplerChunkIndependence(t *testing.T) {
 	a := append(r.Process(in), r.Flush()...)
 	for i := 0; i < 50; i++ {
 		r.Process(in)
-		if len(r.buf) > len(in)+4*r.half*2 {
-			t.Fatalf("resampler buffer grew to %d", len(r.buf))
+		for _, ch := range r.buf {
+			if len(ch) > len(in)/2+4*r.half || cap(ch) > 2*len(in) {
+				t.Fatalf("resampler buffer grew to %d (room for %d)", len(ch), cap(ch))
+			}
 		}
 	}
 	r.Flush()
 	b := append(r.Process(in), r.Flush()...)
 	if len(a) != len(b) || a[len(a)/2] != b[len(b)/2] {
 		t.Error("resampler not reusable after Flush")
+	}
+}
+
+// TestResamplerChannels converts sound of one to six channels, each channel
+// different, handed over in pieces of uneven length: every channel must come
+// out as it does converted alone, to the bit, whichever kernel reads it (one
+// row, or two at once for stereo).
+func TestResamplerChannels(t *testing.T) {
+	rng := rand.New(rand.NewSource(3))
+	const frames = 6000
+	for _, rates := range [][2]int{{44100, 48000}, {48000, 44100}, {48000, 16000}, {8000, 48000}, {47999, 48000}} {
+		for _, ch := range []int{1, 2, 3, 6} {
+			in := make([]float32, frames*ch)
+			for i := range in {
+				in[i] = rng.Float32()*2 - 1
+			}
+			r := NewResampler(rates[0], rates[1], ch)
+			var got []float32
+			for rest := in; len(rest) > 0; {
+				n := min((1+rng.Intn(900))*ch, len(rest))
+				got = append(got, r.Process(rest[:n])...)
+				rest = rest[n:]
+			}
+			got = append(got, r.Flush()...)
+			for c := 0; c < ch; c++ {
+				one := make([]float32, frames)
+				for i := range one {
+					one[i] = in[i*ch+c]
+				}
+				want := resampleAll(rates[0], rates[1], 1, one, frames)
+				if len(got) != len(want)*ch {
+					t.Fatalf("%v, %d channels: %d samples, want %d", rates, ch, len(got), len(want)*ch)
+				}
+				for i, v := range want {
+					if math.Float32bits(got[i*ch+c]) != math.Float32bits(v) {
+						t.Fatalf("%v, %d channels: frame %d of channel %d is %g, alone it is %g", rates, ch, i, c, got[i*ch+c], v)
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -457,5 +499,37 @@ func TestResamplerStartAt(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// BenchmarkResampler converts one second of sound a tenth of a second at a
+// time, as the pipeline hands it over: the rates a 44.1 kHz source and an
+// audio export for speech go through.
+func BenchmarkResampler(b *testing.B) {
+	for _, c := range []struct {
+		name         string
+		in, out, chn int
+	}{
+		{"44100to48000stereo", 44100, 48000, 2},
+		{"48000to44100stereo", 48000, 44100, 2},
+		{"48000to16000mono", 48000, 16000, 1},
+		{"96000to48000stereo", 96000, 48000, 2},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			rng := rand.New(rand.NewSource(1))
+			in := make([]float32, c.in*c.chn)
+			for i := range in {
+				in[i] = rng.Float32() - 0.5
+			}
+			r := NewResampler(c.in, c.out, c.chn)
+			step := c.in / 10 * c.chn
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				for at := 0; at < len(in); at += step {
+					r.Process(in[at : at+step])
+				}
+			}
+		})
 	}
 }

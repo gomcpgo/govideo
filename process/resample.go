@@ -2,6 +2,7 @@ package process
 
 import (
 	"math"
+	"slices"
 
 	"github.com/gomcpgo/govideo/internal/kernels"
 )
@@ -27,7 +28,10 @@ type Resampler struct {
 	scratch  []float32
 	tmp      []float64
 
-	buf      []float32 // input frames starting at absolute index bufStart
+	// The input still needed, a slice for each channel so that a filter
+	// reads its samples side by side (kernels.Dot). The first sample of
+	// each is frame bufStart of the signal.
+	buf      [][]float32
 	bufStart int64
 	totalIn  int64
 	n        int64 // next output frame index
@@ -67,7 +71,12 @@ func NewResampler(inRate, outRate, channels int) *Resampler {
 
 func (r *Resampler) reset() {
 	// Input before the start is silence: seed half-1 zero frames.
-	r.buf = make([]float32, (r.half-1)*r.channels)
+	if r.buf == nil {
+		r.buf = make([][]float32, r.channels)
+	}
+	for c, b := range r.buf {
+		r.buf[c] = append(b[:0], make([]float32, r.half-1)...)
+	}
 	r.bufStart = -int64(r.half - 1)
 	r.totalIn, r.n = 0, 0
 }
@@ -149,36 +158,83 @@ func (r *Resampler) weights(num int64) []float32 {
 // and the output index is below limit (limit < 0 means no limit).
 func (r *Resampler) generate(limit int64) []float32 {
 	ch := r.channels
-	end := r.bufStart + int64(len(r.buf)/ch) // exclusive absolute frame index
-	var out []float32
-	if avail := (end - int64(r.half)) * r.l / r.m; avail > r.n {
-		out = make([]float32, 0, int(avail-r.n+1)*ch)
+	half := int64(r.half)
+	end := r.bufStart + int64(len(r.buf[0])) // exclusive absolute frame index
+	// Output frame n reads input up to frame n*m/l + half, which must be
+	// below end: that holds for the n below (end-half)*l/m.
+	var count int64
+	if ready := end - half; ready > 0 {
+		count = (ready*r.l+r.m-1)/r.m - r.n
 	}
-	for limit < 0 || r.n < limit {
+	if limit >= 0 {
+		count = min(count, limit-r.n)
+	}
+	var out []float32
+	if count > 0 {
+		out = make([]float32, int(count)*ch)
+		// Where the filter of frame n starts in the buffer, and which of
+		// its l positions between two input frames it has; both are moved
+		// on from frame to frame without dividing.
+		taps := 2 * r.half
 		pos := r.n * r.m
-		ipos := pos / r.l
-		if ipos+int64(r.half) >= end {
-			break
+		num := pos % r.l
+		base := int(pos/r.l - half + 1 - r.bufStart)
+		step, rem := int(r.m/r.l), r.m%r.l
+		if ch == 2 {
+			b0, b1 := r.buf[0], r.buf[1]
+			for i := 0; i < len(out); i += 2 {
+				out[i], out[i+1] = kernels.Dot2(b0[base:base+taps], b1[base:base+taps], r.weights(num))
+				base += step
+				if num += rem; num >= r.l {
+					num -= r.l
+					base++
+				}
+			}
+		} else {
+			for i := 0; i < len(out); i += ch {
+				w := r.weights(num)
+				for c, b := range r.buf {
+					out[i+c] = kernels.Dot(b[base:base+taps], w)
+				}
+				base += step
+				if num += rem; num >= r.l {
+					num -= r.l
+					base++
+				}
+			}
 		}
-		w := r.weights(pos % r.l)
-		base := int(ipos-int64(r.half)+1-r.bufStart) * ch
-		win := r.buf[base : base+2*r.half*ch]
-		for c := 0; c < ch; c++ {
-			out = append(out, kernels.DotInterleaved(win, w, ch, c))
-		}
-		r.n++
+		r.n += count
 	}
 	// Drop input the next output no longer needs.
-	keep := r.n*r.m/r.l - int64(r.half) + 1
+	keep := r.n*r.m/r.l - half + 1
 	if drop := keep - r.bufStart; drop > 0 {
-		if have := int64(len(r.buf) / ch); drop > have {
-			drop = have
+		drop = min(drop, int64(len(r.buf[0])))
+		for c, b := range r.buf {
+			r.buf[c] = b[:copy(b, b[drop:])]
 		}
-		n := copy(r.buf, r.buf[int(drop)*ch:])
-		r.buf = r.buf[:n]
 		r.bufStart += drop
 	}
 	return out
+}
+
+// add puts interleaved frames at the end of the buffer, each channel in its
+// own slice.
+func (r *Resampler) add(in []float32) {
+	ch := r.channels
+	frames := len(in) / ch
+	for c, b := range r.buf {
+		at := len(b)
+		b = slices.Grow(b, frames)[:at+frames]
+		if ch == 1 {
+			copy(b[at:], in)
+		} else {
+			for i, dst := 0, b[at:]; i < len(dst); i++ {
+				dst[i] = in[i*ch+c]
+			}
+		}
+		r.buf[c] = b
+	}
+	r.totalIn += int64(frames)
 }
 
 // Process consumes interleaved input and returns the output frames that
@@ -188,8 +244,7 @@ func (r *Resampler) Process(in []float32) []float32 {
 	if r.pass {
 		return append([]float32(nil), in...)
 	}
-	r.buf = append(r.buf, in...)
-	r.totalIn += int64(len(in) / r.channels)
+	r.add(in)
 	return r.generate(-1)
 }
 
@@ -201,7 +256,9 @@ func (r *Resampler) Flush() []float32 {
 		return nil
 	}
 	target := (r.totalIn*r.l + r.m/2) / r.m
-	r.buf = append(r.buf, make([]float32, (r.half+1)*r.channels)...)
+	for c, b := range r.buf {
+		r.buf[c] = append(b, make([]float32, r.half+1)...)
+	}
 	out := r.generate(target)
 	r.reset()
 	return out
