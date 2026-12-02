@@ -92,25 +92,20 @@ func NewToneMapper(hdr HDR) (*ToneMapper, error) {
 	t := &m.t
 
 	t.HLG = hdr.Transfer == TransferHLG
-	for i := range t.Linear {
-		e := math.Min(float64(i)/kernels.ToneLinearSize, 1)
+	t.Linear.Set(func(e float64) float64 {
 		if t.HLG {
-			t.Linear[i] = float32(hlgInverseOETF(e))
-		} else {
-			t.Linear[i] = float32(pqEOTF(e) / hlgPeak)
+			return hlgInverseOETF(e)
 		}
-	}
-	for i := range t.Gamma {
-		u := math.Min(float64(i)/kernels.ToneCurveSize, 1)
-		// OOTF and Gain: entry i is for the light u^4 (see kernels.ToneMap).
-		m := u * u * u * u
-		t.OOTF[i] = float32(math.Pow(m, hlgGamma-1))
-		t.Gain[i] = float32(math.Pow(3, sdrGamma/2)) // the slope of the curve at black
+		return pqEOTF(e) / hlgPeak
+	})
+	t.OOTF.Set(func(y float64) float64 { return math.Pow(y, hlgGamma-1) })
+	t.Gain.Set(func(m float64) float64 {
 		if m > 0 {
-			t.Gain[i] = float32(compat(m) / m)
+			return compat(m) / m
 		}
-		t.Gamma[i] = float32(math.Pow(u, 2/sdrGamma))
-	}
+		return math.Pow(3, sdrGamma/2) // the slope of the curve at black
+	})
+	t.Gamma.Set(func(x float64) float64 { return math.Pow(x, 1/sdrGamma) })
 
 	src := primaries(hdr.Primaries)
 	dst := primaries(1)
