@@ -1,9 +1,9 @@
 // Package kernels holds the hot inner loops of the processing pipeline as
 // plain functions over slices (SPEC §9.2). Each has a scalar implementation
-// in plain Go: the default build, and what a vector version must match, bit
-// for bit where the arithmetic is in integers, and for the one kernel in
-// floating point that has a vector version (Dot), which lays down the order
-// of its sum.
+// in plain Go: the default build, and what a vector version must match bit
+// for bit. Where the arithmetic is in integers that is its nature; the two
+// kernels in floating point that have vector versions (Dot and ToneMapRow)
+// lay down the order of their arithmetic, so that it holds for them too.
 //
 // Vector versions are compiled when the toolchain is given GOEXPERIMENT=simd
 // and the purego tag is not set. They are written with simd/archsimd, once
@@ -15,6 +15,7 @@
 // that each build defines once.
 //
 // With vector versions so far: the scaler's two filters (scale_*.go), the
-// two blends (blend_*.go), the five colour conversions (color_*.go) and the
-// dot product of the audio resampler (dot_*.go).
+// two blends (blend_*.go), the five colour conversions (color_*.go), tone
+// mapping (tonemap_*.go) and the dot product of the audio resampler
+// (dot_*.go).
 package kernels

@@ -467,22 +467,48 @@ func TestToneMapSizesAndWorkers(t *testing.T) {
 	}
 }
 
+// tonePicture returns a 10-bit frame of the kind a camera makes: light and
+// colour that change slowly, with grain, a bright sky and a band of
+// saturated colour. (Samples drawn at random from the whole range time a
+// kernel wrongly: no picture is like them, and code that tests each pixel
+// then guesses wrong at every one.)
+func tonePicture(w, h int) *codec.DeepFrame {
+	rng := rand.New(rand.NewPCG(1, 1))
+	f := (*codec.DeepFrame)(nil).Reuse(w, h)
+	for y := range h {
+		for x := range w {
+			fx, fy := float64(x)/float64(w), float64(y)/float64(h)
+			v := 0.38 + 0.2*math.Sin(7*fx+3*fy) + 0.12*math.Sin(23*fy-5*fx)
+			if fy < 0.25 {
+				v = 0.75 + 0.2*fx // sky
+			}
+			f.Y[y*f.YStride+x] = uint16(64+876*v+float64(rng.IntN(9))) << 6
+		}
+	}
+	cw, ch := (w+1)/2, (h+1)/2
+	for y := range ch {
+		for x := range cw {
+			fx, fy := float64(x)/float64(cw), float64(y)/float64(ch)
+			cb, cr := 512+50*math.Sin(5*fx+2*fy), 512+40*math.Cos(4*fy-3*fx)
+			if fy > 0.8 {
+				cb, cr = 512-190*fx, 512+230*fx // towards a red no standard display has
+			}
+			f.Cb[y*f.CStride+x] = uint16(cb+float64(rng.IntN(5))) << 6
+			f.Cr[y*f.CStride+x] = uint16(cr+float64(rng.IntN(5))) << 6
+		}
+	}
+	return f
+}
+
 // BenchmarkToneMap is the cost of a 1080p picture: with the processors the
 // machine has, and with one.
 func BenchmarkToneMap(b *testing.B) {
-	rng := rand.New(rand.NewPCG(1, 1))
-	src := (*codec.DeepFrame)(nil).Reuse(1920, 1080)
-	for i := range src.Y {
-		src.Y[i] = uint16(64+rng.IntN(877)) << 6
-	}
-	for i := range src.Cb {
-		src.Cb[i], src.Cr[i] = uint16(448+rng.IntN(128))<<6, uint16(448+rng.IntN(128))<<6
-	}
+	src := tonePicture(1920, 1080)
 	for _, c := range []struct {
 		name  string
 		hdr   HDR
 		procs int
-	}{{"HLG", HDR{TransferHLG, 9}, 0}, {"PQ", HDR{TransferPQ, 9}, 0}, {"HLG/1", HDR{TransferHLG, 9}, 1}} {
+	}{{"HLG", HDR{TransferHLG, 9}, 0}, {"PQ", HDR{TransferPQ, 9}, 0}, {"HLG/1", HDR{TransferHLG, 9}, 1}, {"PQ/1", HDR{TransferPQ, 9}, 1}} {
 		b.Run(c.name, func(b *testing.B) {
 			if c.procs > 0 {
 				defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(c.procs))
