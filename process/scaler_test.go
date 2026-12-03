@@ -109,38 +109,54 @@ func TestScalerProcessors(t *testing.T) {
 // TestScalerAllocates: a picture large enough to go to several processors
 // is fitted, and tone-mapped, without allocating, once the first has been.
 // (testing.AllocsPerRun would not show it: it runs on one processor.)
+//
+// What is counted is every allocation of the process, and the Go runtime
+// makes some of its own: the record of a goroutine is made anew when the
+// processor that starts one has none to hand, and the runtime keeps up to
+// 63 finished ones on a processor before another may have them. That is
+// some 60 in the life of a process on two processors, however many pictures
+// there are, so the pictures here are many and small: an allocation for
+// each would be 500 at the least.
 func TestScalerAllocates(t *testing.T) {
-	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(4))
-	src := randomFrame(1280, 720, 3)
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(2))
+	src := randomFrame(512, 256, 3)
 	var ft Fitter
 	var into *codec.VideoFrame
-	deep := (*codec.DeepFrame)(nil).Reuse(640, 360)
+	deep := (*codec.DeepFrame)(nil).Reuse(32, 64) // 32 chroma rows: two bands
 	m, err := NewToneMapper(HDR{TransferHLG, 9})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var mapped *codec.VideoFrame
 	run := func() {
-		into = ft.Fit(into, src, 640, 360, Contain, nil)
+		into = ft.Fit(into, src, 256, 128, Contain, nil)
 		mapped = m.Map(mapped, deep)
 	}
-	for range 5 {
-		run()
+	run()
+	if len(ft.s.bands) <= 3 || m.bands <= 1 {
+		t.Fatalf("the pictures were not cut into bands: %d and %d", len(ft.s.bands), m.bands)
 	}
-	if len(ft.s.bands) <= 3 {
-		t.Fatal("the picture was not cut into bands")
+	// Which bands a worker takes is chance; what memory it has must not be.
+	if len(ft.s.work) != 2 {
+		t.Fatalf("%d workers' memory, want 2", len(ft.s.work))
 	}
-	const runs = 50
+	for i, wk := range ft.s.work {
+		if len(wk.mid) == 0 || len(wk.mid) != len(ft.s.work[0].mid) || len(wk.acc) != len(ft.s.work[0].acc) {
+			t.Errorf("worker %d has %d bytes and %d sums, worker 0 %d and %d", i, len(wk.mid), len(wk.acc),
+				len(ft.s.work[0].mid), len(ft.s.work[0].acc))
+		}
+	}
+	const runs = 500
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	for range runs {
 		run()
 	}
 	runtime.ReadMemStats(&after)
-	// A goroutine's stack may be made anew now and then; a closure or a
-	// slice for each picture would be 50 at the least.
 	if n := after.Mallocs - before.Mallocs; n >= runs/2 {
 		t.Errorf("%d allocations in %d pictures fitted and mapped", n, runs)
+	} else {
+		t.Logf("%d allocations in %d pictures fitted and mapped", n, runs)
 	}
 }
 

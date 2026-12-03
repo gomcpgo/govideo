@@ -111,7 +111,7 @@ type scaleBand struct {
 	job, j0, j1 int
 }
 
-// scaleWork is the working memory of one worker.
+// scaleWork is the working memory of one worker; run makes it.
 type scaleWork struct {
 	mid []byte
 	acc []int32
@@ -147,16 +147,36 @@ func (s *scaler) run() {
 	if workers > 1 {
 		size = max(minBand, total/(4*workers))
 	}
+	// Every worker has the memory of the band that needs most, made here:
+	// which bands a worker takes is chance, and what is allocated must not be.
+	mid, acc := 0, 0
 	s.bands = s.bands[:0]
 	for k := range s.jobs {
 		jb := &s.jobs[k]
 		n := min((jb.w*jb.h+size-1)/size, jb.h)
 		for i := range n {
-			s.bands = append(s.bands, scaleBand{k, jb.h * i / n, jb.h * (i + 1) / n})
+			b := scaleBand{k, jb.h * i / n, jb.h * (i + 1) / n}
+			s.bands = append(s.bands, b)
+			if fv := &jb.fv; fv.taps != 0 {
+				acc = max(acc, jb.w)
+				if jb.fh.taps != 0 {
+					mid = max(mid, jb.w*(int(fv.start[b.j1-1])+fv.taps-int(fv.start[b.j0])))
+				}
+			}
 		}
 	}
+	workers = min(workers, len(s.bands))
 	for len(s.work) < workers {
 		s.work = append(s.work, scaleWork{})
+	}
+	for i := range s.work[:workers] {
+		wk := &s.work[i]
+		if cap(wk.mid) < mid {
+			wk.mid = make([]byte, mid)
+		}
+		if cap(wk.acc) < acc {
+			wk.acc = make([]int32, acc)
+		}
 	}
 	if s.band == nil {
 		s.band = s.doBand
@@ -190,19 +210,12 @@ func (s *scaler) doBand(i, worker int) {
 	var mid []byte
 	var mstride int
 	if fh.taps != 0 {
-		n := w * (r1 - r0)
-		if cap(wk.mid) < n {
-			wk.mid = make([]byte, n)
-		}
-		mid, mstride = wk.mid[:n], w
+		mid, mstride = wk.mid[:w*(r1-r0)], w
 		for r := r0; r < r1; r++ {
 			kernels.ResampleH(mid[(r-r0)*w:(r-r0+1)*w], jb.src[r*jb.sstride:r*jb.sstride+jb.sw], fh.start, fh.w, fh.taps)
 		}
 	} else {
 		mid, mstride = jb.src[r0*jb.sstride+jb.sx:], jb.sstride
-	}
-	if cap(wk.acc) < w {
-		wk.acc = make([]int32, w)
 	}
 	for j := b.j0; j < b.j1; j++ {
 		kernels.ResampleV(jb.dst[j*jb.dstride:j*jb.dstride+w], mid, mstride, w, int(fv.start[j])-r0,
