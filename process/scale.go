@@ -115,12 +115,13 @@ func makeFilterAt(srcN, d0, d1 int, off, size float64) resampleFilter {
 // Fitter is Fit for a run of pictures, as the frames of a clip are: it
 // writes to a frame the caller hands back, and keeps its working memory and
 // its filters between calls, so that fitting a picture allocates nothing
-// once the first of its size has been fitted. The zero value is ready to
-// use; a Fitter must not be used by two goroutines at once.
+// once the first of its size has been fitted. The rows of a picture are
+// shared out among the processors (GOMAXPROCS), and the picture is the same
+// bytes however many there are. The zero value is ready to use; a Fitter
+// must not be used by two goroutines at once.
 type Fitter struct {
 	conv    *codec.VideoFrame // a picture of another matrix or range, converted
-	mid     []byte
-	acc     []int32
+	s       *scaler           // a pointer, so that a Fitter may be assigned (its workers hold on to the scaler)
 	filters []fitFilter
 	oldest  int
 }
@@ -153,49 +154,31 @@ func (ft *Fitter) filter(srcN, d0, d1, dstN int) resampleFilter {
 	return c.f
 }
 
-// plane scales the sw×sh plane src to tw×th and writes the w×h samples of
-// the result from (sx, sy) to dst at (dx, dy). Only what those samples need
-// is computed: a picture that is cropped is not scaled whole.
+// plane takes on the scaling of the sw×sh plane src to tw×th, of which the
+// w×h samples from (sx, sy) go to dst at (dx, dy); run does it. Only what
+// those samples need is computed: a picture that is cropped is not scaled
+// whole.
 func (ft *Fitter) plane(dst []byte, dstride, dx, dy, w, h int, src []byte, sstride, sw, sh, tw, th, sx, sy int) {
 	if w <= 0 || h <= 0 || sw <= 0 || sh <= 0 {
 		return
 	}
-	// The source rows the result is made from.
-	var fv resampleFilter
-	r0, r1 := sy, sy+h
+	jb := scaleJob{dst: dst[dy*dstride+dx:], dstride: dstride, w: w, h: h, src: src, sstride: sstride, sw: sw, sx: sx, sy: sy}
 	if sh != th {
-		fv = ft.filter(sh, sy, sy+h, th)
-		r0, r1 = int(fv.start[0]), int(fv.start[h-1])+fv.taps
+		jb.fv = ft.filter(sh, sy, sy+h, th)
 	}
-	// Horizontal pass over those rows, into a plane w wide; or, where the
-	// width stays, the rows themselves from column sx.
-	var mid []byte
-	var mstride int
 	if sw != tw {
-		fh := ft.filter(sw, sx, sx+w, tw)
-		n := w * (r1 - r0)
-		if cap(ft.mid) < n {
-			ft.mid = make([]byte, n)
-		}
-		mid, mstride = ft.mid[:n], w
-		for r := r0; r < r1; r++ {
-			kernels.ResampleH(mid[(r-r0)*w:(r-r0+1)*w], src[r*sstride:r*sstride+sw], fh.start, fh.w, fh.taps)
-		}
-	} else {
-		mid, mstride = src[r0*sstride+sx:], sstride
+		jb.fh = ft.filter(sw, sx, sx+w, tw)
 	}
-	if sh == th {
-		for j := 0; j < h; j++ {
-			copy(dst[(dy+j)*dstride+dx:(dy+j)*dstride+dx+w], mid[j*mstride:j*mstride+w])
-		}
-		return
+	if ft.s == nil {
+		ft.s = new(scaler)
 	}
-	if cap(ft.acc) < w {
-		ft.acc = make([]int32, w)
-	}
-	for j := 0; j < h; j++ {
-		kernels.ResampleV(dst[(dy+j)*dstride+dx:(dy+j)*dstride+dx+w], mid, mstride, w, int(fv.start[j])-r0,
-			fv.w[j*fv.taps:(j+1)*fv.taps], ft.acc)
+	ft.s.add(jb)
+}
+
+// run scales the planes taken on since the last run.
+func (ft *Fitter) run() {
+	if ft.s != nil {
+		ft.s.run()
 	}
 }
 
@@ -219,6 +202,7 @@ func Scale(f *codec.VideoFrame, w, h int) *codec.VideoFrame {
 	ft.plane(out.Y, w, 0, 0, w, h, f.Y, f.YStride, f.Width, f.Height, w, h, 0, 0)
 	ft.plane(out.Cb, cw, 0, 0, cw, ch, f.Cb, f.CStride, scw, sch, cw, ch, 0, 0)
 	ft.plane(out.Cr, cw, 0, 0, cw, ch, f.Cr, f.CStride, scw, sch, cw, ch, 0, 0)
+	ft.run()
 	return out
 }
 
@@ -310,5 +294,6 @@ func (ft *Fitter) Fit(into, f *codec.VideoFrame, canvasW, canvasH int, mode FitM
 	ft.plane(into.Y, into.YStride, dx, dy, w, h, f.Y, f.YStride, f.Width, f.Height, tw, th, sx, sy)
 	ft.plane(into.Cb, into.CStride, cdx, cdy, cw, ch, f.Cb, f.CStride, scw, sch, tcw, tch, csx, csy)
 	ft.plane(into.Cr, into.CStride, cdx, cdy, cw, ch, f.Cr, f.CStride, scw, sch, tcw, tch, csx, csy)
+	ft.run()
 	return into
 }
