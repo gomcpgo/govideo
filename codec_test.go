@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"math"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +32,17 @@ func requireOS(t *testing.T) {
 	t.Helper()
 	if !govideo.BuildInfo().OSBackend {
 		t.Skip("no operating-system codec backend on this platform")
+	}
+}
+
+// requireHEVC skips a test that decodes HEVC where the system has no decoder
+// for it: Windows has one only with the HEVC Video Extensions, which a
+// machine need not have (the CI runners do not).
+func requireHEVC(t *testing.T) {
+	t.Helper()
+	requireOS(t)
+	if _, err := govideo.Available("hevc", govideo.Decode); err != nil {
+		t.Skipf("no HEVC decoder on this machine: %v", err)
 	}
 }
 
@@ -412,6 +424,9 @@ func TestDecodeOSCodecs(t *testing.T) {
 	}
 	for _, fx := range fixtures {
 		t.Run(fx.name, func(t *testing.T) {
+			if strings.HasPrefix(fx.name, "hevc") {
+				requireHEVC(t)
+			}
 			in := filepath.Join(dir, fx.name)
 			if err := oracle.TryFFmpeg(cat([]string{"-i", src}, fx.args, []string{in})...); err != nil {
 				oracle.Missing(t, "the oracle cannot make this fixture: %v", err)
@@ -435,7 +450,7 @@ func TestDecodeOSCodecs(t *testing.T) {
 // into one H.264 + AAC file.
 func TestConcatMixedCodecs(t *testing.T) {
 	oracle.Require(t)
-	requireOS(t)
+	requireHEVC(t)
 	dir := t.TempDir()
 	p := func(n string) string { return filepath.Join(dir, n) }
 	oracle.FFmpeg(t, "-f", "lavfi", "-i", "color=c=0xff0000:s=1280x720:r=24:d=1", "-f", "lavfi", "-i", "sine=f=440:d=1:r=44100",
