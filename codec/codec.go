@@ -16,6 +16,15 @@ type AudioDecoder interface {
 	Decode(packet []byte) (*AudioFrame, error)
 }
 
+// AudioFlusher is an audio decoder that may hold samples back: it gives the
+// samples of a packet with a later one, and those of the last packets only
+// when it is told that the stream has ended. Flush tells it so and returns
+// them; the frame may be empty. The decoder is not given packets afterwards.
+// (The AAC decoder of Windows is one: it is always a packet behind.)
+type AudioFlusher interface {
+	Flush() (*AudioFrame, error)
+}
+
 // VideoEncoder compresses frames; every returned packet is one sample.
 type VideoEncoder interface {
 	Encode(f *VideoFrame) ([]byte, error)

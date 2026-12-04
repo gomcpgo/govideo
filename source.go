@@ -565,8 +565,14 @@ func audioDecoder(m *media, s *videoprobe.Stream) (codec.AudioDecoder, error) {
 			return nil, fmt.Errorf("govideo: %s audio configuration: %w", ci.ID, err)
 		}
 	}
-	return oscodec.NewAudioDecoder(oscodec.AudioConfig{Codec: string(ci.ID),
+	dec, err := oscodec.NewAudioDecoder(oscodec.AudioConfig{Codec: string(ci.ID),
 		SampleRate: s.Audio.SampleRate, Channels: s.Audio.Channels, Config: cfg})
+	if errors.Is(err, oscodec.ErrUnsupported) {
+		// The system has the codec and not this stream of it (AAC in eight
+		// channels on Windows).
+		return nil, &ErrCodecUnavailable{Codec: ci.ID, Op: Decode, Reason: strings.TrimPrefix(err.Error(), "oscodec: ")}
+	}
+	return dec, err
 }
 
 // audioRunIn is how many packets ahead of a cut the decoding of compressed
@@ -666,6 +672,11 @@ func (a *audioStream) seek(ctx context.Context, m *media, s *videoprobe.Stream, 
 	}
 	defer closeDecoder(dec)
 	fr, err := dec.Decode(p.data)
+	if f, ok := dec.(codec.AudioFlusher); ok && err == nil && len(fr.Samples) == 0 {
+		// A decoder that is a packet behind: the end of the stream brings
+		// the samples of this one out.
+		fr, err = f.Flush()
+	}
 	if err != nil || fr.SampleRate < 1 || fr.Channels < 1 || len(fr.Samples) < fr.Channels {
 		return
 	}
@@ -733,7 +744,16 @@ func (a *audioStream) read(dst []float32) (int, error) {
 		case err == io.EOF:
 			a.eof = true
 			if a.rs != nil {
-				out = a.rs.Flush()
+				// What the decoder was holding back, then what the
+				// resampler was.
+				if f, ok := a.dec.(codec.AudioFlusher); ok {
+					fr, err := f.Flush()
+					if err != nil {
+						return 0, err
+					}
+					out = a.rs.Process(process.ToStereo(fr.Samples, fr.Channels))
+				}
+				out = append(out, a.rs.Flush()...)
 			}
 		case err != nil:
 			return 0, err
@@ -767,6 +787,11 @@ func (a *audioStream) read(dst []float32) (int, error) {
 				} else if first < 0 {
 					a.skip += durToFrames(-first)
 				}
+			}
+			if len(fr.Samples) == 0 {
+				// Nothing yet: a decoder may be a packet behind, and it
+				// knows its format for sure only with its first samples.
+				continue
 			}
 			if a.rs == nil {
 				// The decoder knows the real rate (it can differ from the
@@ -874,6 +899,7 @@ type videoStream struct {
 	// presentation time.
 	force    codechdr.FieldOrder
 	pics     *codechdr.H264Pictures
+	half     bool // the last sample was the first field of a frame, the second being still to come
 	orders   map[time.Duration]codechdr.FieldOrder
 	second   *vframe       // the second field of the frame last split
 	ahead    *vframe       // the frame after it, read to learn its length
@@ -1039,6 +1065,11 @@ func openVideo(ctx context.Context, m *media, s *videoprobe.Stream, start, slack
 		v.cfg.Deep = true
 	}
 	if err := decs.check(v.cfg); err != nil {
+		if errors.Is(err, oscodec.ErrUnsupported) {
+			// The system has codecs and not this one (HEVC on a Windows
+			// without the extension that holds it).
+			err = &ErrCodecUnavailable{Codec: ci.ID, Op: Decode, Reason: strings.TrimPrefix(err.Error(), "oscodec: ")}
+		}
 		return nil, fmt.Errorf("%s: %w", m.path, err)
 	}
 	if sk, ok := rd.(syncSeeker); ok && start > 0 {
@@ -1271,8 +1302,23 @@ func (v *videoStream) nextFrame() (*vframe, error) {
 			if v.pics != nil {
 				// Every packet is read, in decode order: parameter sets can
 				// change on the way.
-				if o := v.pics.Picture(p.data).FieldOrder(); o == codechdr.TopFieldFirst || o == codechdr.BottomFieldFirst {
-					v.orders[p.pts] = o
+				pic := v.pics.Picture(p.data)
+				switch o := pic.FieldOrder(); {
+				case o == codechdr.TopFieldFirst || o == codechdr.BottomFieldFirst:
+					v.orders[p.pts], v.half = o, false
+				case o == codechdr.SingleField && oscodec.PairsFields:
+					// The decoder weaves this field and the next sample's
+					// into one frame, under the time of this one, which is
+					// the earlier of the two.
+					if !v.half {
+						v.orders[p.pts] = codechdr.TopFieldFirst
+						if pic.Bottom {
+							v.orders[p.pts] = codechdr.BottomFieldFirst
+						}
+					}
+					v.half = !v.half
+				default:
+					v.half = false
 				}
 			}
 			frames, err = v.decode(p, false)

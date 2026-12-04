@@ -18,7 +18,7 @@ Scaling is then about three times as fast, a dissolve, a fade or a colour conver
 
 In either build, scaling and tone mapping share the rows of a picture among the processors (`GOMAXPROCS`), and the picture is the same bytes however many there are.
 
-> **Status: phase 1 in progress.** On **macOS**, H.264, HEVC and AAC are decoded through the system codecs (VideoToolbox, AudioToolbox), and the widely playable **H.264 + AAC** export works. On Windows the system codec backend is not written yet, and Linux has no system codecs, so there only Motion JPEG, LPCM, MP3 and FLAC input work for now, with FLAC as an audio output. The native VP8/VP9/AV1/Opus codecs are not written yet. See [Roadmap](#roadmap).
+> **Status: phase 1 in progress.** On **macOS** and **Windows**, H.264, HEVC and AAC are decoded through the system codecs (VideoToolbox and AudioToolbox; Media Foundation), and the widely playable **H.264 + AAC** export works. The Windows backend is new: it uses the software codecs only (no hardware decoding or encoding yet) and has run on x64 only. Linux has no system codecs, so there only Motion JPEG, LPCM, MP3 and FLAC input work for now, with FLAC as an audio output. The native VP8/VP9/AV1/Opus codecs are not written yet. See [Roadmap](#roadmap).
 
 ## Inspecting media: `videoprobe`
 
@@ -56,7 +56,7 @@ img, err := govideo.Frame(ctx, "clip.mp4", govideo.FrameOptions{
 // img is an *image.RGBA: encode it with image/jpeg or image/png.
 ```
 
-`Frame` decodes the picture on screen at a given time, for a thumbnail or a poster frame. It starts from the sync sample before that time, so a frame late in a long file costs no more than an early one. The picture comes out upright (the file's rotation is applied) and with square pixels. It reads the same files and codecs as clips do, with the same platform limits: H.264 and HEVC on macOS only for now, Motion JPEG everywhere.
+`Frame` decodes the picture on screen at a given time, for a thumbnail or a poster frame. It starts from the sync sample before that time, so a frame late in a long file costs no more than an early one. The picture comes out upright (the file's rotation is applied) and with square pixels. It reads the same files and codecs as clips do, with the same platform limits: H.264 and HEVC on macOS and Windows, Motion JPEG everywhere.
 
 ## Building a video: `govideo`
 
@@ -98,7 +98,7 @@ err := tl.ExportAudio(ctx, "meeting.m4a", govideo.AudioExportOptions{SampleRate:
 
 What works today:
 
-- **Clips** in MP4, MOV, 3GP, Matroska or AVI, with trimming. Video: H.264 (including interlaced, 10-bit and 4:2:2 streams) and HEVC (8-bit and 10-bit), both macOS only, and Motion JPEG. Interlaced H.264 is deinterlaced: each frame is shown as its two fields, in the order the stream gives, so a 50 or 60 fps canvas keeps all of the motion and a slower one shows no combing. Audio: AAC (LC, HE-AAC, HE-AACv2, xHE-AAC; macOS only), MP3, FLAC, LPCM; multichannel audio is mixed down to stereo at the usual level (ITU-R BS.775). Rotation and mirroring metadata are applied; B-frame reordering, edit lists and encoder priming are handled, so picture and sound stay aligned across joins. Fragmented MP4 and variable frame rate sources work. A file that was cut short plays as far as it goes. High dynamic range clips (HLG and PQ: iPhone and Android HDR video, HDR10, HDR10+, and Dolby Vision with an HLG or HDR10 base layer) are tone-mapped to the standard range and BT.709 colours, so they sit beside ordinary clips without looking washed out.
+- **Clips** in MP4, MOV, 3GP, Matroska or AVI, with trimming. Video: H.264 (including interlaced streams; 10-bit and 4:2:2 streams on macOS only) and HEVC (8-bit and 10-bit), both on macOS and Windows, and Motion JPEG. Interlaced H.264 is deinterlaced: each frame is shown as its two fields, in the order the stream gives, so a 50 or 60 fps canvas keeps all of the motion and a slower one shows no combing. Audio: AAC (LC, HE-AAC, HE-AACv2, xHE-AAC; macOS and Windows, up to 5.1 on Windows), MP3, FLAC, LPCM; multichannel audio is mixed down to stereo at the usual level (ITU-R BS.775). Rotation and mirroring metadata are applied; B-frame reordering, edit lists and encoder priming are handled, so picture and sound stay aligned across joins. Fragmented MP4 and variable frame rate sources work. A file that was cut short plays as far as it goes. High dynamic range clips (HLG and PQ: iPhone and Android HDR video, HDR10, HDR10+, and Dolby Vision with an HLG or HDR10 base layer) are tone-mapped to the standard range and BT.709 colours, so they sit beside ordinary clips without looking washed out.
 - **Still images** (PNG, JPEG, GIF, WebP) shown for a set duration. The EXIF orientation of a JPEG, PNG or WebP picture is applied, so a photo comes out the right way up. Transparent parts show the canvas background colour.
 - **Mixed shapes and frame rates.** Every source is scaled onto the canvas (`Contain`, `Cover` or `Stretch`) and resampled to the canvas frame rate by timestamp.
 - **Pan and zoom over a still** ("Ken Burns"): `ImageOptions.From` and `To` give where the picture sits at the start and at the end (a magnification and an offset from the centre), and it moves between them at a steady rate, positioned to a fraction of a pixel so that slow motion is smooth.
@@ -109,13 +109,13 @@ What works today:
 - **FLAC** is decoded by a decoder written in Go, on every platform: every sample size from 4 to 32 bits, 1 to 8 channels, blocks of fixed or varying size, in `.flac` files and in MP4 and Matroska. Decoding is exact, and tested to be: a FLAC file carries a checksum of its sound, and the standard's example files and the IETF decoder test files all decode to theirs. A trim far into a long file goes to its place without reading what comes before, though a `.flac` file has no index: a frame is found by its number. A frame that fails its checksum is silence of its own length, so the sound after damage stays in place. What govideo writes as `.flac` it reads back to the sample.
 - **Captions** from SRT or WebVTT as a soft subtitle track (`tx3g`), with an optional `.vtt` sidecar for web players.
 - **Export**, with the index at the front of the file (faststart), in `.mp4` or `.mov`:
-  - `ProfileCompatible`: H.264 High + AAC-LC, tagged BT.709. macOS only for now. Video is encoded to a picture quality chosen by `Quality`, so the size follows the content: a slide show comes out small, a busy scene keeps its detail and takes what it needs. Where the system encoder has no quality mode (Intel Macs without a hardware encoder, for one) an average bit rate chosen from the picture size is used. Set `VideoBitrate` when you need a predictable size instead (the two cannot be combined: the system encoder has no quality mode with a ceiling). `AudioBitrate` sets the audio rate.
+  - `ProfileCompatible`: H.264 High + AAC-LC, tagged BT.709. macOS and Windows. Video is encoded to a picture quality chosen by `Quality`, so the size follows the content: a slide show comes out small, a busy scene keeps its detail and takes what it needs. Where the system encoder has no quality mode (Intel Macs without a hardware encoder, and Windows for now) an average bit rate chosen from the picture size is used. Set `VideoBitrate` when you need a predictable size instead (the two cannot be combined: the system encoder has no quality mode with a ceiling). `AudioBitrate` sets the audio rate.
   - `ProfileIntermediate`: Motion JPEG + 16-bit LPCM, using only native codecs, on every platform. The files are large; this is a format that editors and ffmpeg read, not a delivery format.
   - `ProfileAuto` (the default) picks `ProfileCompatible` when the system has the encoders, else `ProfileIntermediate`.
 - **Audio-only export** (`ExportAudio`): the timeline's sound as a file, at a sample rate and channel count of your choosing (48 kHz stereo unless you say otherwise; one channel is the two mixed to mono). No picture is decoded, so it is fast, and a clip gives its sound even where its video has no decoder.
   - `.wav`: 16-bit PCM, on every platform. Up to 4 GB, which is 37 hours at 16 kHz mono and 6 hours at 48 kHz stereo.
   - `.flac`: the same 16-bit samples compressed without loss, by an encoder written in Go, on every platform. About half the size of the `.wav`, less for clean sound: speech at 16 kHz mono takes a little over 1 MB a minute. Every sample decodes exactly as it went in; the file carries a checksum of them.
-  - `.m4a`: AAC-LC from the system encoder. macOS only for now. `Bitrate` is taken to the nearest rate the encoder has for the layout; left at 0, the encoder chooses (24 kbit/s for 16 kHz mono, about 11 MB an hour; 128 kbit/s for 48 kHz stereo).
+  - `.m4a`: AAC-LC from the system encoder, on macOS and Windows. The Windows encoder has no 8 or 12 kHz output. `Bitrate` is taken to the nearest rate the encoder has for the layout; left at 0, the encoder chooses (24 kbit/s for 16 kHz mono, about 11 MB an hour; 128 kbit/s for 48 kHz stereo).
   - The file is as long as the timeline to the sample, and segments start and end on the sample nearest their time, not on a frame of the canvas. An `AddAudio` file in `Track` mode, which is a separate track of a video, is left out.
 
 Known limits: the tone curve for HDR sources is a fixed one that suits camera footage (a film graded for HDR comes out a little dark), PQ light above 1000 cd/m² comes out white, and Dolby Vision and HDR10+ metadata are not used; deinterlacing rebuilds each field on its own, so a stream marked interlaced whose pictures are not loses vertical detail (set `ClipOptions.Deinterlace` to `DeinterlaceOff` for such a clip, or to a field order for an interlaced stream that is not marked); H.264 output has no B-frames (on the system encoder they did not make files smaller); captions cannot be burned in yet.
@@ -124,10 +124,10 @@ Anything that needs a codec this host lacks fails with `*govideo.ErrCodecUnavail
 
 ## Codec policy
 
-govideo natively implements only codecs whose patents have expired or that are royalty-free. Patent-pooled codecs (H.264, HEVC, AAC) are used **only through the operating system's own codecs** (VideoToolbox/AudioToolbox on macOS today; Media Foundation on Windows is planned). The bindings use [purego](https://github.com/ebitengine/purego); there is no cgo.
+govideo natively implements only codecs whose patents have expired or that are royalty-free. Patent-pooled codecs (H.264, HEVC, AAC) are used **only through the operating system's own codecs** (VideoToolbox/AudioToolbox on macOS, Media Foundation on Windows). The macOS bindings use [purego](https://github.com/ebitengine/purego) and the Windows ones `syscall`; there is no cgo.
 
 - **If the platform has no codec, govideo has no codec.** Linux has no licensed OS codec, so on Linux govideo will never decode or encode H.264, HEVC or AAC. Only the royalty-free path (WebM/VP8/VP9/AV1/Opus input, AV1 + Opus output) will work there. There will be no OpenH264, ffmpeg or other fallback.
-- **Windows:** HEVC decoding will need Microsoft's HEVC Video Extensions. "N" editions need the Media Feature Pack.
+- **Windows:** HEVC decoding needs Microsoft's HEVC Video Extensions; without them an HEVC clip is refused with an error that says so. "N" editions need the Media Feature Pack.
 - **OS codec licences target end-user devices.** Check the OS licence terms before server or cloud use.
 - VP9, AV1 and Opus have contested third-party patent claims. See [PATENTS.md](PATENTS.md). You are responsible for your own product's codec licensing.
 
@@ -138,7 +138,7 @@ No FFmpeg/libav code is used. FFmpeg and ffprobe binaries are run only by the te
 | Phase | Adds |
 |---|---|
 | 0 (done) | Containers, `videoprobe`, timeline, scaling, stills, LPCM audio mixing, soft captions, codec registry, test oracle |
-| 1 (in progress) | Done: macOS system codecs (H.264, HEVC decode, AAC), H.264 + AAC export, generated segments, AVI input, deinterlacing of H.264, fades, crossfades, pan and zoom on stills, single frames (`Frame`), MP3 in `videoprobe`, audio-only export (`ExportAudio`), a native FLAC encoder, native MP3 and FLAC decoders, HDR to SDR tone mapping, vector code for scaling, blending, colour conversion, tone mapping and audio resampling. To do: Windows system codecs, native Opus/VP8/VP9 decoders, burned-in captions |
+| 1 (in progress) | Done: macOS and Windows system codecs (H.264, HEVC decode, AAC), H.264 + AAC export, generated segments, AVI input, deinterlacing of H.264, fades, crossfades, pan and zoom on stills, single frames (`Frame`), MP3 in `videoprobe`, audio-only export (`ExportAudio`), a native FLAC encoder, native MP3 and FLAC decoders, HDR to SDR tone mapping, vector code for scaling, blending, colour conversion, tone mapping and audio resampling. To do: hardware codecs on Windows, native Opus/VP8/VP9 decoders, burned-in captions |
 | 2 | Native AV1 decoder and encoder, Opus encoder, AV1 + Opus export, Linux end to end |
 | 3 | MPEG-TS, interlaced sources in other codecs, AC-3, ProRes via macOS, and other archive formats |
 | 4 | SIMD and encoder efficiency |
@@ -157,7 +157,7 @@ Tests that compare against ffprobe or decode exports with ffmpeg skip themselves
 go run ./internal/testreport ./...
 ```
 
-It takes the arguments of `go test`. With `GOVIDEO_ORACLE_STRICT=1` a test that would skip for want of ffmpeg fails instead; CI sets it on Linux and macOS.
+It takes the arguments of `go test`. With `GOVIDEO_ORACLE_STRICT=1` a test that would skip for want of ffmpeg fails instead; CI sets it on every runner.
 
 CI runs the suite three ways on each platform: as above, with `GOEXPERIMENT=simd` (the vector kernels, which are held to the scalar ones bit for bit), and with `-tags purego`.
 

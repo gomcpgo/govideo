@@ -164,8 +164,15 @@ func Available(id CodecID, op Op) (CodecInfo, error) {
 	case p.backend == OS && runtime.GOOS != "darwin" && runtime.GOOS != "windows":
 		e.Reason = "patent-pooled codec, available only through an operating-system codec, and " + runtime.GOOS + " has none"
 		e.Hint = "run on macOS or Windows, or use royalty-free formats"
-	case p.backend == OS && runtime.GOOS == "darwin" && (id == "h264" || id == "hevc" || id == "aac"):
+	case p.backend == OS && runtime.GOOS == "windows" && id == "hevc" && op == Decode && oscodec.Load() == nil:
+		e.Reason = "Windows decodes HEVC only with the HEVC Video Extensions, which are not installed"
+		e.Hint = "install them from the Microsoft Store"
+	case p.backend == OS && (runtime.GOOS == "darwin" || runtime.GOOS == "windows") && (id == "h264" || id == "hevc" || id == "aac"):
 		e.Reason = "the macOS codec frameworks could not be loaded"
+		if runtime.GOOS == "windows" {
+			e.Reason = "Media Foundation could not be started"
+			e.Hint = "an N edition of Windows needs the Media Feature Pack"
+		}
 		if err := oscodec.Load(); err != nil {
 			e.Reason += ": " + err.Error()
 		}
@@ -223,8 +230,11 @@ func init() {
 		register(CodecInfo{ID: "h264", Kind: Video, Backend: OS, PatentClass: OSOnly,
 			CanDecode: true, CanEncode: true, Profiles: []string{"baseline", "main", "high"}, MaxBitDepth: 8,
 			Chroma: []Chroma{Chroma420}})
-		register(CodecInfo{ID: "hevc", Kind: Video, Backend: OS, PatentClass: OSOnly,
-			CanDecode: true, Profiles: []string{"main", "main10"}, MaxBitDepth: 10, Chroma: []Chroma{Chroma420}})
+		// Windows has HEVC only with an extension that is installed apart.
+		if oscodec.Has("hevc") {
+			register(CodecInfo{ID: "hevc", Kind: Video, Backend: OS, PatentClass: OSOnly,
+				CanDecode: true, Profiles: []string{"main", "main10"}, MaxBitDepth: 10, Chroma: []Chroma{Chroma420}})
+		}
 		register(CodecInfo{ID: "aac", Kind: Audio, Backend: OS, PatentClass: OSOnly,
 			CanDecode: true, CanEncode: true, Profiles: []string{"lc"}, MaxBitDepth: 16})
 	}

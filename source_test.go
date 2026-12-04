@@ -5,6 +5,8 @@ import (
 	"math"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -179,6 +181,9 @@ func TestAudioSeek(t *testing.T) {
 			}
 			path := filepath.Join(dir, c.name)
 			if err := oracle.TryFFmpeg(append(append([]string(nil), c.args...), path)...); err != nil {
+				if slices.Contains(c.args, "aac_at") && strings.Contains(err.Error(), "Unknown encoder") {
+					t.Skip("this ffmpeg has no aac_at encoder") // AudioToolbox's, which only a macOS build has
+				}
 				oracle.Missing(t, "the oracle cannot make this fixture: %v", err)
 			}
 			m, err := openMedia(ctx, path)

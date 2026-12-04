@@ -1,4 +1,4 @@
-//go:build !darwin
+//go:build !darwin && !(windows && (amd64 || arm64))
 
 package oscodec
 
@@ -18,3 +18,11 @@ func NewAudioDecoder(AudioConfig) (codec.AudioDecoder, error) { return nil, ErrU
 
 // NewAACEncoder returns an AAC-LC encoder.
 func NewAACEncoder(AudioEncodeConfig) (codec.AudioStreamEncoder, error) { return nil, ErrUnsupported }
+
+// PairsFields reports what the H.264 decoder does with a frame whose two
+// fields come in two samples; there is no decoder here.
+const PairsFields = false
+
+// Has reports whether the system has a decoder for the codec named; there is
+// none here.
+func Has(string) bool { return false }

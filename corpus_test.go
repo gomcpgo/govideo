@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,6 +59,35 @@ func corpusNoBackend(t *testing.T, err error) {
 	if errors.As(err, &cu) && !govideo.BuildInfo().OSBackend {
 		t.Skipf("no operating-system codec backend on this platform: %v", err)
 	}
+	if why := corpusOnWindows(t); why != "" && errors.As(err, &cu) {
+		t.Skipf("%s: %v", why, err)
+	}
+}
+
+// corpusWindows names the files of the corpus that the codecs of Windows do
+// not decode as VideoToolbox, AudioToolbox and the oracle do, and why (SPEC
+// §14.1). A video file here must still be refused as a codec the machine
+// lacks, not fail some other way.
+var corpusWindows = map[string]string{
+	"h264_hi10_PPH10I1.mp4":         "the H.264 decoder of Windows has no High 10 profile",
+	"h264_hi422_10bit_PPH422I1.mp4": "the H.264 decoder of Windows has no High 4:2:2 profile",
+	"h264_hi422_Hi422FR1.mp4":       "the H.264 decoder of Windows has no High 4:2:2 profile",
+	"aac_lc_6ch_odd_layout_al15.mp4": "the AAC decoder of Windows gives the channels of this stream, which has a coupling channel element, " +
+		"at other levels than the oracle does",
+}
+
+// corpusOnWindows returns why the file a subtest is named after is not
+// compared on Windows, or "" if it is, or the test is running elsewhere.
+func corpusOnWindows(t *testing.T) string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	for name, why := range corpusWindows {
+		if strings.Contains(t.Name(), "/"+name) {
+			return why
+		}
+	}
+	return ""
 }
 
 // corpusFiles lists the regular files under dir, recursively.
@@ -369,6 +399,9 @@ func corpusAudio(t *testing.T, dir string) {
 			tl.AddGenerated(3*time.Second, govideo.GenerateOptions{})
 			tl.AddAudio(in, govideo.AudioOptions{})
 			out := filepath.Join(tmp, name+".mov")
+			if why := corpusOnWindows(t); why != "" {
+				t.Skip(why)
+			}
 			err := tl.Export(context.Background(), out, govideo.ExportOptions{Profile: govideo.ProfileIntermediate})
 			var cu *govideo.ErrCodecUnavailable
 			if errors.As(err, &cu) {

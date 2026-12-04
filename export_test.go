@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -340,7 +341,9 @@ func TestRegistry(t *testing.T) {
 		ids[c.ID] = true
 	}
 	osb := govideo.BuildInfo().OSBackend
-	if !ids["pcm"] || !ids["mjpeg"] || ids["h264"] != osb || ids["aac"] != osb || ids["hevc"] != osb {
+	// HEVC is listed where the system decodes it: with a backend, except on a
+	// Windows machine without the HEVC Video Extensions.
+	if !ids["pcm"] || !ids["mjpeg"] || ids["h264"] != osb || ids["aac"] != osb || ids["hevc"] && !osb || !ids["hevc"] && osb && runtime.GOOS != "windows" {
 		t.Errorf("unexpected codec list (OS backend %v): %v", osb, ids)
 	}
 	if _, err := govideo.Available("pcm_s24le", govideo.Decode); err != nil {

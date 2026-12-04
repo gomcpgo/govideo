@@ -31,7 +31,7 @@ import (
 // (shown as it is, a BT.2020 picture looks washed out).
 func TestToneMappedClips(t *testing.T) {
 	oracle.Require(t)
-	requireOS(t)
+	requireHEVC(t)
 	const (
 		patch      = 40
 		cols, rows = 8, 4

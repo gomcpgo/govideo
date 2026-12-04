@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gomcpgo/govideo/codec/oscodec"
 	"github.com/gomcpgo/govideo/internal/container/isobmff"
 	"github.com/gomcpgo/govideo/internal/container/wav"
 	"github.com/gomcpgo/govideo/process"
@@ -161,6 +162,11 @@ func (t *Timeline) ExportAudio(ctx context.Context, path string, o AudioExportOp
 			mux.SetMovieTimescale(uint32(rate))
 		}
 		s, err := newAACSink(mux, isobmff.BrandM4A, isobmff.TrackConfig{}, rate, channels, o.Bitrate)
+		if errors.Is(err, oscodec.ErrUnsupported) && oscodec.Load() == nil {
+			// The system has an AAC encoder, and not for this layout.
+			return &ErrCodecUnavailable{Codec: "aac", Op: Encode, Reason: strings.TrimPrefix(err.Error(), "oscodec: "),
+				Hint: "write a .flac or a .wav, or ask for another sample rate"}
+		}
 		if err != nil {
 			return fmt.Errorf("govideo: AAC at %d Hz in %d channels: %w", rate, channels, err)
 		}
