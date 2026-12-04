@@ -48,6 +48,18 @@ func TestRealMedia(t *testing.T) {
 	t.Run("unsupported", func(t *testing.T) { corpusUnsupported(t, filepath.Join(root, "unsupported")) })
 }
 
+// corpusNoBackend skips a file of the video corpus whose codec this
+// platform has no backend for at all (Windows until govideo#10, Linux):
+// every file there is one the module is meant to read, so where the system
+// codecs exist a refusal is still a failure.
+func corpusNoBackend(t *testing.T, err error) {
+	t.Helper()
+	var cu *govideo.ErrCodecUnavailable
+	if errors.As(err, &cu) && !govideo.BuildInfo().OSBackend {
+		t.Skipf("no operating-system codec backend on this platform: %v", err)
+	}
+}
+
 // corpusFiles lists the regular files under dir, recursively.
 func corpusFiles(t *testing.T, dir string) []string {
 	t.Helper()
@@ -144,6 +156,7 @@ func corpusVideo(t *testing.T, dir string) {
 				tl.AddClip(in, govideo.ClipOptions{Trim: govideo.Range(0, 3*time.Second)})
 				out := filepath.Join(tmp, name+"."+suffix)
 				if err := tl.Export(context.Background(), out, govideo.ExportOptions{Profile: profile}); err != nil {
+					corpusNoBackend(t, err)
 					t.Fatalf("export: %v", err)
 				}
 				defer os.Remove(out)
@@ -255,6 +268,7 @@ func corpusVideo(t *testing.T, dir string) {
 			tl.AddClip(in, govideo.ClipOptions{Trim: govideo.Range(cut, cut+time.Second)})
 			out := filepath.Join(tmp, name+".trim.mov")
 			if err := tl.Export(context.Background(), out, govideo.ExportOptions{Profile: govideo.ProfileIntermediate}); err != nil {
+				corpusNoBackend(t, err)
 				t.Fatalf("export: %v", err)
 			}
 			defer os.Remove(out)

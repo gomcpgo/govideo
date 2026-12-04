@@ -28,11 +28,28 @@ var (
 	}
 )
 
-// narrow4 rounds four sums, clips them and returns them as four bytes.
-func narrow4(r archsimd.Int32x4) uint32 {
-	r = r.Add(archsimd.BroadcastInt32x4(filterRound)).ShiftAllRight(FilterShift)
-	r = r.Max(archsimd.Int32x4{}).Min(archsimd.BroadcastInt32x4(255))
-	return r.AsUint8x16().PermuteOrZero(archsimd.LoadInt8x16Array(&lowBytes4)).AsUint32x4().GetElem(0)
+// narrow holds the constants that take four sums to four bytes. They are
+// made once for a row: the compiler leaves one made inside a loop there.
+type narrow struct {
+	round, top archsimd.Int32x4
+	low        archsimd.Int8x16
+}
+
+func newNarrow() narrow {
+	return narrow{
+		round: archsimd.BroadcastInt32x4(filterRound),
+		top:   archsimd.BroadcastInt32x4(255),
+		low:   archsimd.LoadInt8x16Array(&lowBytes4),
+	}
+}
+
+// narrow4 adds up the four sets of sums of four samples side by side,
+// rounds the four sums, clips them and returns them as four bytes.
+func narrow4(s0, s1, s2, s3 archsimd.Int32x4, c narrow) uint32 {
+	r := s0.ConcatAddPairs(s1).ConcatAddPairs(s2.ConcatAddPairs(s3))
+	r = r.Add(c.round).ShiftAllRight(FilterShift)
+	r = r.Max(archsimd.Int32x4{}).Min(c.top)
+	return r.AsUint8x16().PermuteOrZero(c.low).AsUint32x4().GetElem(0)
 }
 
 // resampleH is ResampleH with AVX2. Four output samples are made at a time:
@@ -42,73 +59,136 @@ func narrow4(r archsimd.Int32x4) uint32 {
 // filter is read whole, with the weights that are not its own cleared. A
 // sample for which that would pass the end of the row or of the weights is
 // left to the scalar code: the last few of a row.
+//
+// There is a loop for each size of filter, each a function of its own that
+// makes samples four at a time until it comes to four it cannot make. As
+// one loop with the three cases inside it, it had more values to keep than
+// an Intel processor has registers and kept them in memory, which cost more
+// than the arithmetic (SPEC §14.1).
 func resampleH(dst, src []byte, start []int32, w []int16, taps int) {
 	n := len(dst)
 	start = start[:n]
-	span := (taps + 7) &^ 7 // the weights read for one sample: whole groups of eight
 	if !hasAVX2 || taps < 1 || n < 4 {
 		resampleHScalar(dst, src, start, w, taps)
 		return
 	}
-	mask := archsimd.LoadInt16x8Array(&tapMask[taps&7])
-	mask16 := archsimd.BroadcastInt16x16(-1).SetHi(mask)
-	need := 16 // the source bytes read for one sample
-	if span > 16 {
-		need = span + 8
-	}
+	span := (taps + 7) &^ 7 // the weights read for one sample: whole groups of eight
 	i := 0
-	for ; i+4 <= n; i += 4 {
-		st0, st1, st2, st3 := int(start[i]), int(start[i+1]), int(start[i+2]), int(start[i+3])
-		wi := i * taps
-		if min(st0, st1, st2, st3) < 0 || max(st0, st1, st2, st3)+need > len(src) || wi+3*taps+span > len(w) {
-			resampleHScalar(dst[i:i+4], src, start[i:i+4], w[wi:], taps)
-			continue
-		}
-		var s0, s1, s2, s3 archsimd.Int32x4
+	for i+4 <= n {
+		d, st, ws := dst[i:], start[i:], w[min(i*taps, len(w)):]
+		done := 0
 		switch span {
 		case 8:
-			v0 := archsimd.LoadUint8x16Array((*[16]byte)(src[st0:])).ExtendLo8ToUint16().AsInt16x8()
-			v1 := archsimd.LoadUint8x16Array((*[16]byte)(src[st1:])).ExtendLo8ToUint16().AsInt16x8()
-			v2 := archsimd.LoadUint8x16Array((*[16]byte)(src[st2:])).ExtendLo8ToUint16().AsInt16x8()
-			v3 := archsimd.LoadUint8x16Array((*[16]byte)(src[st3:])).ExtendLo8ToUint16().AsInt16x8()
-			s0 = v0.DotProductPairs(archsimd.LoadInt16x8Array((*[8]int16)(w[wi:])).And(mask))
-			s1 = v1.DotProductPairs(archsimd.LoadInt16x8Array((*[8]int16)(w[wi+taps:])).And(mask))
-			s2 = v2.DotProductPairs(archsimd.LoadInt16x8Array((*[8]int16)(w[wi+2*taps:])).And(mask))
-			s3 = v3.DotProductPairs(archsimd.LoadInt16x8Array((*[8]int16)(w[wi+3*taps:])).And(mask))
+			done = resampleH8(d, src, st, ws, taps)
 		case 16:
-			v0 := archsimd.LoadUint8x16Array((*[16]byte)(src[st0:])).ExtendToUint16().AsInt16x16()
-			v1 := archsimd.LoadUint8x16Array((*[16]byte)(src[st1:])).ExtendToUint16().AsInt16x16()
-			v2 := archsimd.LoadUint8x16Array((*[16]byte)(src[st2:])).ExtendToUint16().AsInt16x16()
-			v3 := archsimd.LoadUint8x16Array((*[16]byte)(src[st3:])).ExtendToUint16().AsInt16x16()
-			d0 := v0.DotProductPairs(archsimd.LoadInt16x16Array((*[16]int16)(w[wi:])).And(mask16))
-			d1 := v1.DotProductPairs(archsimd.LoadInt16x16Array((*[16]int16)(w[wi+taps:])).And(mask16))
-			d2 := v2.DotProductPairs(archsimd.LoadInt16x16Array((*[16]int16)(w[wi+2*taps:])).And(mask16))
-			d3 := v3.DotProductPairs(archsimd.LoadInt16x16Array((*[16]int16)(w[wi+3*taps:])).And(mask16))
-			s0, s1 = d0.GetLo().Add(d0.GetHi()), d1.GetLo().Add(d1.GetHi())
-			s2, s3 = d2.GetLo().Add(d2.GetHi()), d3.GetLo().Add(d3.GetHi())
+			done = resampleH16(d, src, st, ws, taps)
 		default:
-			p0, p1, p2, p3 := src[st0:st0+need], src[st1:st1+need], src[st2:st2+need], src[st3:st3+need]
-			w0, w1 := w[wi:wi+span], w[wi+taps:wi+taps+span]
-			w2, w3 := w[wi+2*taps:wi+2*taps+span], w[wi+3*taps:wi+3*taps+span]
-			g := 0
-			for ; g < span-8; g += 8 {
-				s0 = s0.Add(bytes8(p0[g:]).DotProductPairs(archsimd.LoadInt16x8(w0[g:])))
-				s1 = s1.Add(bytes8(p1[g:]).DotProductPairs(archsimd.LoadInt16x8(w1[g:])))
-				s2 = s2.Add(bytes8(p2[g:]).DotProductPairs(archsimd.LoadInt16x8(w2[g:])))
-				s3 = s3.Add(bytes8(p3[g:]).DotProductPairs(archsimd.LoadInt16x8(w3[g:])))
-			}
-			s0 = s0.Add(bytes8(p0[g:]).DotProductPairs(archsimd.LoadInt16x8(w0[g:]).And(mask)))
-			s1 = s1.Add(bytes8(p1[g:]).DotProductPairs(archsimd.LoadInt16x8(w1[g:]).And(mask)))
-			s2 = s2.Add(bytes8(p2[g:]).DotProductPairs(archsimd.LoadInt16x8(w2[g:]).And(mask)))
-			s3 = s3.Add(bytes8(p3[g:]).DotProductPairs(archsimd.LoadInt16x8(w3[g:]).And(mask)))
+			done = resampleHAny(d, src, st, ws, taps)
 		}
-		r := s0.ConcatAddPairs(s1).ConcatAddPairs(s2.ConcatAddPairs(s3))
-		binary.LittleEndian.PutUint32(dst[i:], narrow4(r))
+		i += done
+		if i+4 <= n {
+			// Four that the vector code cannot make.
+			resampleHScalar(dst[i:i+4], src, start[i:i+4], w[i*taps:], taps)
+			i += 4
+		}
 	}
 	archsimd.ClearAVXUpperBits()
 	if i < n {
 		resampleHScalar(dst[i:], src, start[i:], w[i*taps:], taps)
 	}
+}
+
+// resampleH8 is resampleH for filters of up to eight weights. It returns
+// the number of samples it made, a multiple of four: it stops where fewer
+// are left or where one of the next four would be read from outside the
+// row or the weights.
+func resampleH8(dst, src []byte, start []int32, w []int16, taps int) int {
+	mask := archsimd.LoadInt16x8Array(&tapMask[taps&7])
+	c := newNarrow()
+	n := 0
+	for len(dst) >= 4 && len(start) >= 4 && len(w) >= 3*taps+8 {
+		st := (*[4]int32)(start)
+		st0, st1, st2, st3 := int(st[0]), int(st[1]), int(st[2]), int(st[3])
+		if min(st0, st1, st2, st3) < 0 || max(st0, st1, st2, st3)+16 > len(src) {
+			break
+		}
+		v0 := archsimd.LoadUint8x16Array((*[16]byte)(src[st0:])).ExtendLo8ToUint16().AsInt16x8()
+		v1 := archsimd.LoadUint8x16Array((*[16]byte)(src[st1:])).ExtendLo8ToUint16().AsInt16x8()
+		v2 := archsimd.LoadUint8x16Array((*[16]byte)(src[st2:])).ExtendLo8ToUint16().AsInt16x8()
+		v3 := archsimd.LoadUint8x16Array((*[16]byte)(src[st3:])).ExtendLo8ToUint16().AsInt16x8()
+		s0 := v0.DotProductPairs(archsimd.LoadInt16x8Array((*[8]int16)(w)).And(mask))
+		s1 := v1.DotProductPairs(archsimd.LoadInt16x8Array((*[8]int16)(w[taps:])).And(mask))
+		s2 := v2.DotProductPairs(archsimd.LoadInt16x8Array((*[8]int16)(w[2*taps:])).And(mask))
+		s3 := v3.DotProductPairs(archsimd.LoadInt16x8Array((*[8]int16)(w[3*taps:])).And(mask))
+		binary.LittleEndian.PutUint32(dst, narrow4(s0, s1, s2, s3, c))
+		dst, start, w = dst[4:], start[4:], w[4*taps:]
+		n += 4
+	}
+	return n
+}
+
+// resampleH16 is resampleH8 for filters of nine to sixteen weights.
+func resampleH16(dst, src []byte, start []int32, w []int16, taps int) int {
+	mask := archsimd.BroadcastInt16x16(-1).SetHi(archsimd.LoadInt16x8Array(&tapMask[taps&7]))
+	c := newNarrow()
+	n := 0
+	for len(dst) >= 4 && len(start) >= 4 && len(w) >= 3*taps+16 {
+		st := (*[4]int32)(start)
+		st0, st1, st2, st3 := int(st[0]), int(st[1]), int(st[2]), int(st[3])
+		if min(st0, st1, st2, st3) < 0 || max(st0, st1, st2, st3)+16 > len(src) {
+			break
+		}
+		v0 := archsimd.LoadUint8x16Array((*[16]byte)(src[st0:])).ExtendToUint16().AsInt16x16()
+		v1 := archsimd.LoadUint8x16Array((*[16]byte)(src[st1:])).ExtendToUint16().AsInt16x16()
+		v2 := archsimd.LoadUint8x16Array((*[16]byte)(src[st2:])).ExtendToUint16().AsInt16x16()
+		v3 := archsimd.LoadUint8x16Array((*[16]byte)(src[st3:])).ExtendToUint16().AsInt16x16()
+		d0 := v0.DotProductPairs(archsimd.LoadInt16x16Array((*[16]int16)(w)).And(mask))
+		d1 := v1.DotProductPairs(archsimd.LoadInt16x16Array((*[16]int16)(w[taps:])).And(mask))
+		d2 := v2.DotProductPairs(archsimd.LoadInt16x16Array((*[16]int16)(w[2*taps:])).And(mask))
+		d3 := v3.DotProductPairs(archsimd.LoadInt16x16Array((*[16]int16)(w[3*taps:])).And(mask))
+		s0, s1 := d0.GetLo().Add(d0.GetHi()), d1.GetLo().Add(d1.GetHi())
+		s2, s3 := d2.GetLo().Add(d2.GetHi()), d3.GetLo().Add(d3.GetHi())
+		binary.LittleEndian.PutUint32(dst, narrow4(s0, s1, s2, s3, c))
+		dst, start, w = dst[4:], start[4:], w[4*taps:]
+		n += 4
+	}
+	return n
+}
+
+// resampleHAny is resampleH8 for filters of more than sixteen weights,
+// eight at a time. The last group reads sixteen bytes for its eight.
+func resampleHAny(dst, src []byte, start []int32, w []int16, taps int) int {
+	span := (taps + 7) &^ 7
+	need := span + 8
+	mask := archsimd.LoadInt16x8Array(&tapMask[taps&7])
+	c := newNarrow()
+	n := 0
+	for len(dst) >= 4 && len(start) >= 4 && len(w) >= 3*taps+span {
+		st := (*[4]int32)(start)
+		st0, st1, st2, st3 := int(st[0]), int(st[1]), int(st[2]), int(st[3])
+		if min(st0, st1, st2, st3) < 0 || max(st0, st1, st2, st3)+need > len(src) {
+			break
+		}
+		p0, p1, p2, p3 := src[st0:st0+need], src[st1:st1+need], src[st2:st2+need], src[st3:st3+need]
+		w0, w1 := w[:span], w[taps:taps+span]
+		w2, w3 := w[2*taps:2*taps+span], w[3*taps:3*taps+span]
+		var s0, s1, s2, s3 archsimd.Int32x4
+		g := 0
+		for ; g < span-8; g += 8 {
+			s0 = s0.Add(bytes8(p0[g:]).DotProductPairs(archsimd.LoadInt16x8(w0[g:])))
+			s1 = s1.Add(bytes8(p1[g:]).DotProductPairs(archsimd.LoadInt16x8(w1[g:])))
+			s2 = s2.Add(bytes8(p2[g:]).DotProductPairs(archsimd.LoadInt16x8(w2[g:])))
+			s3 = s3.Add(bytes8(p3[g:]).DotProductPairs(archsimd.LoadInt16x8(w3[g:])))
+		}
+		s0 = s0.Add(bytes8(p0[g:]).DotProductPairs(archsimd.LoadInt16x8(w0[g:]).And(mask)))
+		s1 = s1.Add(bytes8(p1[g:]).DotProductPairs(archsimd.LoadInt16x8(w1[g:]).And(mask)))
+		s2 = s2.Add(bytes8(p2[g:]).DotProductPairs(archsimd.LoadInt16x8(w2[g:]).And(mask)))
+		s3 = s3.Add(bytes8(p3[g:]).DotProductPairs(archsimd.LoadInt16x8(w3[g:]).And(mask)))
+		binary.LittleEndian.PutUint32(dst, narrow4(s0, s1, s2, s3, c))
+		dst, start, w = dst[4:], start[4:], w[4*taps:]
+		n += 4
+	}
+	return n
 }
 
 // bytes8 loads the first eight of sixteen bytes as eight 16-bit lanes.
