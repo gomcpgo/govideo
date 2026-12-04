@@ -14,12 +14,10 @@ jobs:
     env:
       GOEXPERIMENT: ${{ matrix.variant == 'simd' && 'simd' || '' }}
       GOFLAGS: ${{ matrix.variant == 'purego' && '-tags=purego' || '' }}
-      # Where ffmpeg has every encoder the fixtures need (apt's and Homebrew's
-      # builds), a test that cannot run for want of the oracle fails rather
-      # than skips, so it cannot stop running unnoticed. Windows only lists
-      # what it skipped: Chocolatey's build has no libsvtav1, so the seven
-      # AV1 fixtures are not made there.
-      GOVIDEO_ORACLE_STRICT: ${{ !startsWith(matrix.os, 'windows') && '1' || '' }}
+      # A test that cannot run for want of the oracle fails rather than
+      # skips, so it cannot stop running unnoticed: every runner's ffmpeg
+      # has the encoders the fixtures need.
+      GOVIDEO_ORACLE_STRICT: '1'
       # The simd variant must test the vector kernels: on a processor that
       # lacks what they need they fall back to the scalar code, and the
       # tests that compare the two would pass without running them.
@@ -38,7 +36,9 @@ jobs:
         run: brew install ffmpeg
       - name: Install ffmpeg (Windows)
         if: runner.os == 'Windows'
-        run: choco install ffmpeg -y
+        # The full build: Chocolatey's plain ffmpeg package has no libsvtav1,
+        # which the AV1 fixtures need.
+        run: choco install ffmpeg-full -y
       - name: gofmt
         if: runner.os == 'Linux'
         run: test -z "$(gofmt -l .)"
