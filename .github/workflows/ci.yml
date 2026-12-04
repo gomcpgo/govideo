@@ -20,6 +20,10 @@ jobs:
       # what it skipped: Chocolatey's build has no libsvtav1, so the seven
       # AV1 fixtures are not made there.
       GOVIDEO_ORACLE_STRICT: ${{ !startsWith(matrix.os, 'windows') && '1' || '' }}
+      # The simd variant must test the vector kernels: on a processor that
+      # lacks what they need they fall back to the scalar code, and the
+      # tests that compare the two would pass without running them.
+      GOVIDEO_REQUIRE_VECTOR: ${{ matrix.variant == 'simd' && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

@@ -280,13 +280,18 @@ func toneMapChromaRow(dstCb, dstCr []byte, pb0, pr0, pb1, pr1 []float32, w int) 
 	grey := archsimd.BroadcastFloat32x4(128.5)
 	top := archsimd.BroadcastInt32x4(255)
 	low := archsimd.LoadInt8x16Array(&lowBytes4)
-	i := 0
-	for ; 2*i+8 <= w; i += 4 {
-		binary.LittleEndian.PutUint32(dstCb[i:], block4((*[8]float32)(pb0[2*i:]), (*[8]float32)(pb1[2*i:]), quarter, grey, top, low))
-		binary.LittleEndian.PutUint32(dstCr[i:], block4((*[8]float32)(pr0[2*i:]), (*[8]float32)(pr1[2*i:]), quarter, grey, top, low))
+	// The slices are shortened as they are read: with an index, a check of
+	// each of the six was left in the loop, and they cost more than the
+	// arithmetic (SPEC §14.1).
+	b0, r0, b1, r1 := pb0[:w], pr0[:w], pb1[:w], pr1[:w]
+	cb, cr := dstCb, dstCr
+	for len(b0) >= 8 && len(r0) >= 8 && len(b1) >= 8 && len(r1) >= 8 && len(cb) >= 4 && len(cr) >= 4 {
+		binary.LittleEndian.PutUint32(cb, block4((*[8]float32)(b0), (*[8]float32)(b1), quarter, grey, top, low))
+		binary.LittleEndian.PutUint32(cr, block4((*[8]float32)(r0), (*[8]float32)(r1), quarter, grey, top, low))
+		b0, r0, b1, r1, cb, cr = b0[8:], r0[8:], b1[8:], r1[8:], cb[4:], cr[4:]
 	}
-	if 2*i < w {
-		toneMapChromaRowScalar(dstCb[i:], dstCr[i:], pb0[2*i:], pr0[2*i:], pb1[2*i:], pr1[2*i:], w-2*i)
+	if len(b0) > 0 {
+		toneMapChromaRowScalar(cb, cr, b0, r0, b1, r1, len(b0))
 	}
 }
 
