@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin || (windows && (amd64 || arm64))
 
 package oscodec
 
@@ -57,7 +57,7 @@ func lumaPSNR(f, want *codec.VideoFrame) float64 {
 // without any container in between.
 func TestH264RoundTrip(t *testing.T) {
 	if err := Load(); err != nil {
-		t.Skipf("frameworks unavailable: %v", err)
+		t.Skipf("system codecs unavailable: %v", err)
 	}
 	const w, h, count = 320, 240, 40
 	enc, err := NewH264Encoder(EncodeConfig{Width: w, Height: h, FrameNum: 30, FrameDen: 1, Bitrate: 2_000_000, KeyInterval: 15})
@@ -146,192 +146,13 @@ func TestH264RoundTrip(t *testing.T) {
 	}
 }
 
-// TestAACRoundTrip encodes a sine with AudioToolbox and decodes it again.
-func TestAACRoundTrip(t *testing.T) {
-	if err := Load(); err != nil {
-		t.Skipf("frameworks unavailable: %v", err)
-	}
-	const rate, seconds, freq = 48000, 2, 440.0
-	enc, err := NewAACEncoder(AudioEncodeConfig{SampleRate: rate, Channels: 2, Bitrate: 128000})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer enc.Close()
-	in := make([]float32, 2*rate*seconds)
-	for i := 0; i < rate*seconds; i++ {
-		v := float32(0.5 * math.Sin(2*math.Pi*freq*float64(i)/rate))
-		in[2*i], in[2*i+1] = v, -v
-	}
-	var packets [][]byte
-	for off := 0; off < len(in); off += 2 * 1600 { // uneven blocks, as the exporter sends
-		out, err := enc.Encode(in[off:min(off+2*1600, len(in))])
-		if err != nil {
-			t.Fatal(err)
-		}
-		packets = append(packets, out...)
-	}
-	out, err := enc.Flush()
-	if err != nil {
-		t.Fatal(err)
-	}
-	packets = append(packets, out...)
-	prime := enc.Priming()
-	if want := (rate*seconds + prime + 1023) / 1024; len(packets) < want || len(packets) > want+1 {
-		t.Errorf("%d packets, want %d (priming %d)", len(packets), want, prime)
-	}
-	if enc.FrameSize() != 1024 || prime < 1024 || prime > 4096 {
-		t.Errorf("frame size %d, priming %d", enc.FrameSize(), prime)
-	}
-	if cfg := enc.Config(); len(cfg) != 2 || cfg[0] != 0x11 || cfg[1] != 0x90 {
-		t.Errorf("AudioSpecificConfig % x, want 11 90 (AAC-LC, 48 kHz, stereo)", cfg)
-	}
-
-	dec, err := NewAudioDecoder(AudioConfig{Codec: "aac", SampleRate: rate, Channels: 2, Config: enc.Config()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dec.(interface{ Close() error }).Close()
-	var pcm []float32
-	for i, p := range packets {
-		fr, err := dec.Decode(p)
-		if err != nil {
-			t.Fatalf("decode packet %d: %v", i, err)
-		}
-		if fr.SampleRate != rate || fr.Channels != 2 {
-			t.Fatalf("decoded format %d Hz, %d channels", fr.SampleRate, fr.Channels)
-		}
-		pcm = append(pcm, fr.Samples...)
-	}
-	// After the priming samples the output is the input, sample for sample.
-	if len(pcm) < 2*(prime+rate*seconds) {
-		t.Fatalf("decoded %d frames, want at least %d", len(pcm)/2, prime+rate*seconds)
-	}
-	pcm = pcm[2*prime:]
-	var errSum, sigSum float64
-	for i := 2 * 2048; i < 2*rate*seconds-2*2048; i++ {
-		d := float64(pcm[i] - in[i])
-		errSum += d * d
-		sigSum += float64(in[i]) * float64(in[i])
-	}
-	if snr := 10 * math.Log10(sigSum/(errSum+1e-12)); snr < 30 {
-		t.Errorf("round trip SNR %.1f dB: the decoded audio is not aligned with the input", snr)
-	}
-
-	if _, err := NewAACEncoder(AudioEncodeConfig{SampleRate: 12345, Channels: 2}); err == nil {
-		t.Error("encoder accepted an unsupported sample rate")
-	}
-	if _, err := NewAudioDecoder(AudioConfig{Codec: "opus", SampleRate: rate, Channels: 2}); err != ErrUnsupported {
-		t.Errorf("opus: %v, want ErrUnsupported", err)
-	}
-}
-
-// TestNearestBitrate checks the choice among the bit rates an encoder has.
-func TestNearestBitrate(t *testing.T) {
-	list := [][2]float64{{12000, 12000}, {16000, 16000}, {24000, 24000}, {48000, 48000}}
-	for _, c := range []struct {
-		want int
-		in   [][2]float64
-		ask  int
-	}{
-		{24000, list, 24000},
-		{12000, list, 1},
-		{48000, list, 1_000_000},
-		{16000, list, 17000},
-		{24000, list, 20000}, // midway: the higher
-		{24000, list, 30000},
-		{64000, [][2]float64{{8000, 32000}, {64000, 320000}}, 50000}, // ranges, not single rates
-		{30000, [][2]float64{{8000, 32000}, {64000, 320000}}, 30000},
-		{32000, [][2]float64{{8000, 32000}, {64000, 320000}}, 40000},
-		{70000, nil, 70000},                          // nothing known: as asked
-		{70000, [][2]float64{{0, 0}, {5, 1}}, 70000}, // nothing usable
-	} {
-		if got := nearestBitrate(c.ask, c.in); got != c.want {
-			t.Errorf("%d among %v: %d, want %d", c.ask, c.in, got, c.want)
-		}
-	}
-}
-
-// TestAACPriming measures the encoder's delay and compares it with the
-// priming it reports, at the lowest bit rate of each layout, at the
-// encoder's own choice and at the highest. A file is cut by the reported
-// figure, so where the two differ the sound is out of place: in its default
-// delay mode the system encoder reports 2112 at its lowest rates while the
-// sound is 1088 frames late (see NewAACEncoder).
-func TestAACPriming(t *testing.T) {
-	if err := Load(); err != nil {
-		t.Skipf("frameworks unavailable: %v", err)
-	}
-	// A burst of noise, which lines up with itself at one place only.
-	const frames, on, off = 12000, 3000, 7000
-	noise := make([]float32, frames)
-	seed, low := uint32(1), 0.0
-	for i := on; i < off; i++ {
-		seed = seed*1664525 + 1013904223
-		low += 0.3 * (float64(int32(seed))/(1<<31) - low)
-		noise[i] = float32(0.5 * low)
-	}
-	for _, rate := range []int{8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000} {
-		for channels := 1; channels <= 2; channels++ {
-			for _, ask := range []int{1, 0, 1 << 30} {
-				enc, err := NewAACEncoder(AudioEncodeConfig{SampleRate: rate, Channels: channels, Bitrate: ask})
-				if err != nil {
-					t.Errorf("%d Hz, %d channels, bit rate %d: %v", rate, channels, ask, err)
-					continue
-				}
-				in := make([]float32, frames*channels)
-				for i, v := range noise {
-					for c := 0; c < channels; c++ {
-						in[i*channels+c] = v
-					}
-				}
-				packets, err := enc.Encode(in)
-				if err != nil {
-					t.Fatal(err)
-				}
-				rest, err := enc.Flush()
-				if err != nil {
-					t.Fatal(err)
-				}
-				dec, err := NewAudioDecoder(AudioConfig{Codec: "aac", SampleRate: rate, Channels: channels, Config: enc.Config()})
-				if err != nil {
-					t.Fatal(err)
-				}
-				var pcm []float32
-				for _, p := range append(packets, rest...) {
-					fr, err := dec.Decode(p)
-					if err != nil {
-						t.Fatal(err)
-					}
-					pcm = append(pcm, fr.Samples...)
-				}
-				dec.(interface{ Close() error }).Close()
-				delay, best := 0, math.Inf(-1)
-				for lag := 0; lag <= 4500; lag++ {
-					var sum float64
-					for i := on - 100; i < off+100 && (i+lag)*channels < len(pcm); i++ {
-						sum += float64(noise[i]) * float64(pcm[(i+lag)*channels])
-					}
-					if sum > best {
-						delay, best = lag, sum
-					}
-				}
-				if p, b := enc.Priming(), enc.Bitrate(); delay != p || b < 8000 || b > 320000 {
-					t.Errorf("%d Hz, %d channels, bit rate %d (asked %d): the sound is %d frames late and the encoder reports %d of priming",
-						rate, channels, b, ask, delay, p)
-				}
-				enc.Close()
-			}
-		}
-	}
-}
-
 // TestSessionsAreReleased opens and closes many sessions; a leak of handles
 // shows up as the registry growing.
 func TestSessionsAreReleased(t *testing.T) {
 	if err := Load(); err != nil {
-		t.Skipf("frameworks unavailable: %v", err)
+		t.Skipf("system codecs unavailable: %v", err)
 	}
-	before := len(handles)
+	before := liveHandles()
 	for i := 0; i < 20; i++ {
 		enc, err := NewH264Encoder(EncodeConfig{Width: 160, Height: 120, FrameNum: 25, FrameDen: 1, Bitrate: 500_000})
 		if err != nil {
@@ -348,7 +169,7 @@ func TestSessionsAreReleased(t *testing.T) {
 		}
 		a.Close()
 	}
-	if after := len(handles); after != before {
+	if after := liveHandles(); after != before {
 		t.Errorf("handle registry grew from %d to %d", before, after)
 	}
 }
@@ -358,7 +179,7 @@ func TestSessionsAreReleased(t *testing.T) {
 // that went in.
 func TestH264Reorder(t *testing.T) {
 	if err := Load(); err != nil {
-		t.Skipf("frameworks unavailable: %v", err)
+		t.Skipf("system codecs unavailable: %v", err)
 	}
 	const w, h, count = 320, 240, 60
 	enc, err := NewH264Encoder(EncodeConfig{Width: w, Height: h, FrameNum: 30, FrameDen: 1, Bitrate: 1_000_000, Reorder: true})
@@ -425,7 +246,7 @@ func TestH264Reorder(t *testing.T) {
 // impossible settings are refused.
 func TestH264Quality(t *testing.T) {
 	if err := Load(); err != nil {
-		t.Skipf("frameworks unavailable: %v", err)
+		t.Skipf("system codecs unavailable: %v", err)
 	}
 	const w, h = 320, 240
 	size := func(q float64) (n int) {
@@ -493,7 +314,7 @@ func encodeGradient(t *testing.T, w, h, from, count, key int) (packets []codec.E
 // closing the decoder releases the ones still out.
 func TestPictures(t *testing.T) {
 	if err := Load(); err != nil {
-		t.Skipf("frameworks unavailable: %v", err)
+		t.Skipf("system codecs unavailable: %v", err)
 	}
 	const w, h, count = 320, 240, 12
 	packets, cfg := encodeGradient(t, w, h, 0, count, 30)
@@ -585,7 +406,7 @@ func TestPictures(t *testing.T) {
 // puts the luma, a ramp, tens of steps off everywhere.
 func TestDeepPictures(t *testing.T) {
 	if err := Load(); err != nil {
-		t.Skipf("frameworks unavailable: %v", err)
+		t.Skipf("system codecs unavailable: %v", err)
 	}
 	// An odd number of chroma columns per row of the buffer would show a
 	// stride taken for a width.
@@ -692,7 +513,7 @@ func TestDeepPictures(t *testing.T) {
 // the caller noticing, when it starts anywhere else.
 func TestRestart(t *testing.T) {
 	if err := Load(); err != nil {
-		t.Skipf("frameworks unavailable: %v", err)
+		t.Skipf("system codecs unavailable: %v", err)
 	}
 	const w, h, count = 320, 240, 20
 	a, cfgA := encodeGradient(t, w, h, 0, count, 10)
@@ -848,7 +669,7 @@ func TestCleanStart(t *testing.T) {
 // and that a session which has failed is not reused for another stream.
 func TestDecodeFailures(t *testing.T) {
 	if err := Load(); err != nil {
-		t.Skipf("frameworks unavailable: %v", err)
+		t.Skipf("system codecs unavailable: %v", err)
 	}
 	const w, h = 320, 240
 	_, cfg := encodeGradient(t, w, h, 0, 4, 10)

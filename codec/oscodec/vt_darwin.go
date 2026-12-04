@@ -97,17 +97,6 @@ func videoFormat(c VideoConfig) (uintptr, error) {
 	return format, nil
 }
 
-// nalLengthSize returns the size of the length prefix of the NAL units in a
-// stream's samples, from its configuration record (ISO/IEC 14496-15 §5.3.3
-// and §8.3.3), or 0 when the record is too short to say.
-func nalLengthSize(c VideoConfig) int {
-	at := map[string]int{"h264": 4, "hevc": 21}[c.Codec]
-	if at == 0 || len(c.Record) <= at {
-		return 0
-	}
-	return int(c.Record[at]&3) + 1
-}
-
 // open creates the session for a stream of the given format, which it takes
 // over. The session converts every picture to the pixel format asked for
 // here, whatever the depth of the stream: 10 bits with deep, else 8.
@@ -187,45 +176,6 @@ func (d *vtDecoder) Restart(c VideoConfig) bool {
 	d.start(c)
 	d.restarted = true
 	return true
-}
-
-// cleanStart reports whether a sample holds a picture at which a decoder
-// drops every reference picture it has: an IDR picture in H.264 (NAL unit
-// type 5, H.264 §7.4.1.2.4), an IDR or BLA picture in HEVC (types 16 to 20,
-// H.265 §8.1.3). From there on a session that has decoded something else
-// behaves like a new one. A stream entered at any other sync sample (a
-// recovery point, a CRA picture) leaves the old references in place, which
-// a new session would not have had.
-func cleanStart(codecName string, lenSize int, sample []byte) bool {
-	if lenSize == 0 {
-		return false
-	}
-	// A sample has a handful of NAL units; the bound is against bad input.
-	for range 256 {
-		if len(sample) < lenSize+2 {
-			return false
-		}
-		n := 0
-		for _, b := range sample[:lenSize] {
-			n = n<<8 | int(b)
-		}
-		sample = sample[lenSize:]
-		if n < 1 || n > len(sample) {
-			return false
-		}
-		switch codecName {
-		case "h264":
-			if sample[0]&0x1f == 5 {
-				return true
-			}
-		case "hevc":
-			if t := sample[0] >> 1 & 0x3f; t >= 16 && t <= 20 {
-				return true
-			}
-		}
-		sample = sample[n:]
-	}
-	return false
 }
 
 // onDecodedFrame is the VTDecompressionOutputCallback. The two trailing
@@ -769,4 +719,17 @@ func (e *vtEncoder) Close() error {
 		e.session = 0
 	}
 	return nil
+}
+
+// PairsFields reports what the H.264 decoder does with a frame whose two
+// fields come in two samples (field pictures out of a transport stream).
+// VideoToolbox returns a picture for each sample, the field stretched to a
+// frame; the decoder of Windows returns one frame for the two, the fields
+// woven, under the time of the first sample.
+const PairsFields = false
+
+// Has reports whether the system has a decoder for the codec named: "h264",
+// "hevc" and "aac" wherever the frameworks load.
+func Has(name string) bool {
+	return Load() == nil && (name == "h264" || name == "hevc" || name == "aac")
 }

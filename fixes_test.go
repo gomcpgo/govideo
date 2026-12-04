@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -215,7 +216,17 @@ func TestMultichannelAACOrder(t *testing.T) {
 			tl.AddGenerated(2*time.Second, govideo.GenerateOptions{})
 			tl.AddAudio(in, govideo.AudioOptions{})
 			out := filepath.Join(dir, c.layout+c.channel+".mov")
-			if err := tl.Export(context.Background(), out, govideo.ExportOptions{Profile: govideo.ProfileIntermediate}); err != nil {
+			err := tl.Export(context.Background(), out, govideo.ExportOptions{Profile: govideo.ProfileIntermediate})
+			if runtime.GOOS == "windows" && c.layout == "7.1" {
+				// The AAC decoder of Windows goes up to six channels: eight
+				// are a codec the machine lacks, and are refused as one.
+				var cu *govideo.ErrCodecUnavailable
+				if !errors.As(err, &cu) || cu.Codec != "aac" || cu.Op != govideo.Decode || cu.Reason == "" {
+					t.Errorf("7.1 AAC on Windows: %v, want ErrCodecUnavailable for aac decode", err)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			l := oracle.Audio(t, out, "0:a:0", "-af", "pan=mono|c0=c0")

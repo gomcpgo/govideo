@@ -56,8 +56,6 @@ const (
 	maxAudioPacket = 1 << 20
 )
 
-var aacRates = [...]int{96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350}
-
 // pcmFormat is interleaved native-endian float32.
 func pcmFormat(rate, channels int) asbd {
 	const isFloat, isPacked = 1, 8
@@ -190,26 +188,6 @@ func esDescriptor(asc []byte) []byte {
 	return desc(3, []byte{0, 0, 0}, dcd, desc(6, []byte{2}))
 }
 
-// aacChannelOrder maps, per channel count, each output position in the
-// conventional order (L R C LFE Ls Rs, then extra surround pairs) to its
-// position in the order AAC codes the channels (centre first, LFE last:
-// ISO/IEC 14496-3 Table 1.19), which is the order the decoder delivers.
-//
-// Eight channels are read as 7.1 with side and back surrounds, the front
-// pair coded straight after the centre. That is channelConfiguration 12,
-// and it is also what files signalling configuration 7 carry in practice
-// (the table defines 7 as five front channels, L and R coded after Lc and
-// Rc, but real files and other decoders do not use it that way). Reading
-// them the other way sent the front pair through the downmix at -3 dB and
-// the side surrounds at unity (govideo#2).
-var aacChannelOrder = map[int][]int{
-	3: {1, 2, 0},                // C L R
-	4: {1, 2, 0, 3},             // C L R Cs
-	5: {1, 2, 0, 3, 4},          // C L R Ls Rs
-	6: {1, 2, 0, 5, 3, 4},       // C L R Ls Rs LFE
-	8: {1, 2, 0, 7, 3, 4, 5, 6}, // C L R Ls Rs Lb Rb LFE
-}
-
 func (d *atDecoder) supply(packets *uint32, data *audioBufferList, desc *unsafe.Pointer) uintptr {
 	if d.pending == 0 {
 		*packets = 0
@@ -309,30 +287,6 @@ func aacBitrates(conv uintptr) [][2]float64 {
 		return nil
 	}
 	return ranges[:min(int(size/16), len(ranges))]
-}
-
-// nearestBitrate returns the bit rate within ranges that is closest to want,
-// the higher of two that are equally close; want itself if there are none.
-func nearestBitrate(want int, ranges [][2]float64) int {
-	best, found := want, false
-	for _, r := range ranges {
-		lo, hi := int(r[0]), int(r[1])
-		if lo <= 0 || hi < lo {
-			continue
-		}
-		v := min(max(want, lo), hi)
-		if d, bd := abs(v-want), abs(best-want); !found || d < bd || d == bd && v > best {
-			best, found = v, true
-		}
-	}
-	return best
-}
-
-func abs(v int) int {
-	if v < 0 {
-		return -v
-	}
-	return v
 }
 
 // NewAACEncoder returns an AudioToolbox AAC-LC encoder.

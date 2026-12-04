@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -376,7 +377,20 @@ func TestExportAudioM4A(t *testing.T) {
 			}
 			m4a := filepath.Join(dir, name+".m4a")
 			o.Bitrate = c.bitrate
-			if err := tl.ExportAudio(ctx, m4a, o); err != nil {
+			err := tl.ExportAudio(ctx, m4a, o)
+			if runtime.GOOS == "windows" && c.rate == 8000 {
+				// The encoder of Windows has no 8 kHz: that is a codec the
+				// machine lacks, said so, and no file.
+				var cu *govideo.ErrCodecUnavailable
+				if !errors.As(err, &cu) || cu.Codec != "aac" || cu.Op != govideo.Encode || cu.Hint == "" {
+					t.Errorf("AAC at 8 kHz on Windows: %v, want ErrCodecUnavailable for aac encode, with a hint", err)
+				}
+				if _, err := os.Stat(m4a); err == nil {
+					t.Error("the refused export left a file")
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 
@@ -403,8 +417,15 @@ func TestExportAudioM4A(t *testing.T) {
 			if got.frames() != frames {
 				t.Fatalf("%d frames decoded from the .m4a, want %d", got.frames(), frames)
 			}
-			if db := snr(t, ref, got); db < c.minSNR {
-				t.Errorf("the .m4a against the WAVE export: %.1f dB, want %.0f: not the same sound, or out of step", db, c.minSNR)
+			// The encoder of Windows is a little further from its input than
+			// the one of macOS at the same bit rate (28 dB against 31 at
+			// 96 kbit/s); a slip of one sample would cost more than 10 dB.
+			minSNR := c.minSNR
+			if runtime.GOOS == "windows" {
+				minSNR -= 4
+			}
+			if db := snr(t, ref, got); db < minSNR {
+				t.Errorf("the .m4a against the WAVE export: %.1f dB, want %.0f: not the same sound, or out of step", db, minSNR)
 			} else {
 				t.Logf("%.1f dB against the WAVE export; %d bit/s; %d bytes", db, s.BitRate, info.Size)
 			}
@@ -725,10 +746,15 @@ func TestExportAudioErrors(t *testing.T) {
 
 	// AAC comes from the system: without one the codec is missing, and
 	// says so; with one, a sample rate it does not have is refused.
-	err := tone(time.Second).ExportAudio(ctx, filepath.Join(out, "a.m4a"), govideo.AudioExportOptions{SampleRate: 96000})
+	// (macOS has no 96 kHz; Windows has, and has no 12 kHz.)
+	none := 96000
+	if runtime.GOOS == "windows" {
+		none = 12000
+	}
+	err := tone(time.Second).ExportAudio(ctx, filepath.Join(out, "a.m4a"), govideo.AudioExportOptions{SampleRate: none})
 	if govideo.BuildInfo().OSBackend {
-		if err == nil || !strings.Contains(err.Error(), "96000 Hz") {
-			t.Errorf("AAC at 96 kHz: %v, want an error that names the sample rate", err)
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprint(none, " Hz")) {
+			t.Errorf("AAC at %d Hz: %v, want an error that names the sample rate", none, err)
 		}
 	} else {
 		var cu *govideo.ErrCodecUnavailable

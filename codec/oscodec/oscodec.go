@@ -1,9 +1,18 @@
 // Package oscodec reaches the codecs of the operating system: VideoToolbox
-// and AudioToolbox on macOS (SPEC §6). It is how govideo handles the
-// patent-pooled formats (H.264, HEVC, AAC) that it never implements itself.
-// On platforms without a backend every constructor returns ErrUnsupported.
+// and AudioToolbox on macOS, Media Foundation on Windows (SPEC §6). It is
+// how govideo handles the patent-pooled formats (H.264, HEVC, AAC) that it
+// never implements itself. On platforms without a backend every constructor
+// returns ErrUnsupported.
 //
-// The bindings use purego; there is no cgo.
+// The bindings use purego on macOS and syscall on Windows; there is no cgo.
+//
+// The two systems do not have the same codecs. On Windows the decoders and
+// the H.264 encoder are the ones that run in software; HEVC is there only
+// when the HEVC Video Extensions are installed; AAC is decoded in up to six
+// channels; the AAC encoder's sample rates depend on the version of Windows;
+// and the H.264 encoder is not yet driven in a quality-targeted mode
+// (ErrNoQualityMode). What a system lacks is an error that is
+// ErrUnsupported.
 package oscodec
 
 import (
@@ -110,3 +119,9 @@ type AudioEncodeConfig struct {
 	// method says what it came to.
 	Bitrate int
 }
+
+// unsupportedError is an ErrUnsupported that says what the system lacks.
+type unsupportedError struct{ what string }
+
+func (e *unsupportedError) Error() string        { return "oscodec: " + e.what }
+func (e *unsupportedError) Is(target error) bool { return target == ErrUnsupported }
