@@ -1,10 +1,12 @@
 package process
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"math"
 	"math/rand"
+	"runtime"
 	"testing"
 
 	"github.com/gomcpgo/govideo/codec"
@@ -278,15 +280,28 @@ func TestPlaceAnywhere(t *testing.T) {
 	}
 }
 
+// BenchmarkPlace times a still in motion on a 1080p canvas: with the
+// processors the machine has, and with one.
 func BenchmarkPlace(b *testing.B) {
 	src := randomFrame(2304, 1296, 7) // a still reduced for a zoom to 1.2 on 1080p
-	var p Placer
-	var into *codec.VideoFrame
-	b.ReportAllocs()
-	for i := 0; b.Loop(); i++ {
-		s := 1 + 0.2*float64(i%100)/100
-		w, h := 1920*s, 1080*s
-		into = p.Place(into, src, 1920, 1080, 960-w/2, 540-h/2, w, h, nil)
+	for _, procs := range []int{0, 1} {
+		name := "1080p"
+		if procs > 0 {
+			name = fmt.Sprintf("1080p/%d", procs)
+		}
+		b.Run(name, func(b *testing.B) {
+			if procs > 0 {
+				defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(procs))
+			}
+			var p Placer
+			var into *codec.VideoFrame
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				s := 1 + 0.2*float64(i%100)/100
+				w, h := 1920*s, 1080*s
+				into = p.Place(into, src, 1920, 1080, 960-w/2, 540-h/2, w, h, nil)
+			}
+		})
 	}
 }
 
@@ -305,8 +320,10 @@ func BenchmarkBlend(b *testing.B) {
 	})
 }
 
-// BenchmarkScale times Scale on whole frames: the sizes a phone or camera
-// clip is reduced by for a 1080p or a small canvas, and one enlargement.
+// BenchmarkScale times the scaler on whole frames, each into the frame of
+// the one before as an export's are: the sizes a phone or camera clip is
+// reduced by for a 1080p or a small canvas, and one enlargement; with the
+// processors the machine has, and (/1) with one.
 func BenchmarkScale(b *testing.B) {
 	for _, c := range []struct {
 		name           string
@@ -318,12 +335,23 @@ func BenchmarkScale(b *testing.B) {
 		{"720p-1080p", 1280, 720, 1920, 1080},
 	} {
 		src := randomFrame(c.sw, c.sh, 11)
-		b.Run(c.name, func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				Scale(src, c.dw, c.dh)
+		for _, procs := range []int{0, 1} {
+			name := c.name
+			if procs > 0 {
+				name = fmt.Sprintf("%s/%d", c.name, procs)
 			}
-		})
+			b.Run(name, func(b *testing.B) {
+				if procs > 0 {
+					defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(procs))
+				}
+				var ft Fitter
+				var into *codec.VideoFrame
+				b.ReportAllocs()
+				for b.Loop() {
+					into = ft.Fit(into, src, c.dw, c.dh, Stretch, nil)
+				}
+			})
+		}
 	}
 }
 

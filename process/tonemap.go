@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"runtime"
-	"sync"
 
 	"github.com/gomcpgo/govideo/codec"
 	"github.com/gomcpgo/govideo/internal/kernels"
@@ -21,7 +20,7 @@ const (
 	hlgGamma = 1.2    // the system gamma of HLG on that display (BT.2100)
 	sdrGamma = 2.4    // the display gamma of standard video (BT.1886)
 
-	toneBands = 16 // chroma rows a worker takes at a time, at least
+	toneBands = 16 // chroma rows in a band of a picture, at least (ToneMapper.Map)
 )
 
 // HDR describes the signal of a high dynamic range picture: what its samples
@@ -81,6 +80,13 @@ type ToneMapper struct {
 	fullRange bool
 
 	rows [][]float32 // each worker's rows of colour differences
+
+	// The picture being mapped, cut into bands of chroma rows for the crew.
+	crew  crew
+	piece func(i, worker int) // m.doBand, made once
+	dst   *codec.VideoFrame
+	src   *codec.DeepFrame
+	bands int
 }
 
 // NewToneMapper returns a tone mapper for pictures of the signal hdr.
@@ -160,9 +166,10 @@ func (m *ToneMapper) source(f *codec.DeepFrame) {
 // planes of dst are reused when they are large enough (it may be nil), as by
 // codec.VideoFrame.Reuse.
 //
-// The rows are shared out among the processors: the work is the same for
-// every pixel and none depends on another, so the result does not depend on
-// how many there are.
+// The rows are shared out among the processors, in bands that the workers
+// take one after another (crew): the work is the same for every pixel and
+// none depends on another, so the result does not depend on how many
+// processors there are nor on where the bands are cut.
 func (m *ToneMapper) Map(dst *codec.VideoFrame, src *codec.DeepFrame) *codec.VideoFrame {
 	w, h := src.Width, src.Height
 	dst = dst.Reuse(w, h)
@@ -171,28 +178,32 @@ func (m *ToneMapper) Map(dst *codec.VideoFrame, src *codec.DeepFrame) *codec.Vid
 	}
 	m.source(src)
 	ch := (h + 1) / 2
-	workers := min(runtime.GOMAXPROCS(0), (ch+toneBands-1)/toneBands)
+	most := (ch + toneBands - 1) / toneBands
+	workers := min(runtime.GOMAXPROCS(0), most)
 	for len(m.rows) < workers {
 		m.rows = append(m.rows, nil)
 	}
-	var wg sync.WaitGroup
 	for i := range workers {
 		if len(m.rows[i]) < 4*w {
 			m.rows[i] = make([]float32, 4*w)
 		}
-		c0, c1 := ch*i/workers, ch*(i+1)/workers
-		if i == workers-1 {
-			m.band(dst, src, c0, c1, m.rows[i]) // this goroutine takes a share too
-			break
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			m.band(dst, src, c0, c1, m.rows[i])
-		}()
 	}
-	wg.Wait()
+	if m.piece == nil {
+		m.piece = m.doBand
+	}
+	m.dst, m.src, m.bands = dst, src, workers
+	if workers > 1 {
+		m.bands = min(4*workers, most) // about four bands a worker
+	}
+	m.crew.run(m.bands, workers, m.piece)
+	m.dst, m.src = nil, nil
 	return dst
+}
+
+// doBand tone-maps band i of the picture with the rows of the worker.
+func (m *ToneMapper) doBand(i, worker int) {
+	ch := (m.src.Height + 1) / 2
+	m.band(m.dst, m.src, ch*i/m.bands, ch*(i+1)/m.bands, m.rows[worker])
 }
 
 // band tone-maps the chroma rows c0 to c1-1 of src and the luma rows that go

@@ -8,13 +8,15 @@ go get github.com/gomcpgo/govideo
 
 Requires Go 1.27 or later. No cgo.
 
-**A faster build.** Scaling is the largest share of the package's own work in most exports. It, the mixing of two pictures (dissolves, fades), the colour conversions, the tone mapping of high dynamic range clips and the sample-rate conversion of sound have vector code (NEON on arm64, AVX2 on amd64) that the Go toolchain compiles only when asked, because the `simd/archsimd` package it is written with is still an experiment:
+**A faster build.** Scaling, the mixing of two pictures (dissolves, fades), the colour conversions, the tone mapping of high dynamic range clips and the sample-rate conversion of sound have vector code (NEON on arm64, AVX2 on amd64) that the Go toolchain compiles only when asked, because the `simd/archsimd` package it is written with is still an experiment:
 
 ```
 GOEXPERIMENT=simd go build ./...
 ```
 
-Scaling is then about three times as fast, a dissolve, a fade or a colour conversion five to seven times, and tone mapping and the conversion of sound to another sample rate two and a half times. An export that reduces a 4K or 1080p clip takes a quarter to a half less time, and so does one of a clip that is not BT.709 limited range (measured on an Apple M1 Pro). The pictures and the sound are the same, byte for byte, as the default build's. `govideo.BuildInfo().SIMD` reports whether the vector code is in use.
+Scaling is then about three times as fast, a dissolve, a fade or a colour conversion five to seven times, and tone mapping and the conversion of sound to another sample rate two and a half times. An export of a high dynamic range clip, or of one that is not BT.709 limited range, takes a third to two fifths less time, and one of a clip that is only reduced a tenth less (measured on an Apple M1 Pro). The pictures and the sound are the same, byte for byte, as the default build's. `govideo.BuildInfo().SIMD` reports whether the vector code is in use.
+
+In either build, scaling and tone mapping share the rows of a picture among the processors (`GOMAXPROCS`), and the picture is the same bytes however many there are.
 
 > **Status: phase 1 in progress.** On **macOS**, H.264, HEVC and AAC are decoded through the system codecs (VideoToolbox, AudioToolbox), and the widely playable **H.264 + AAC** export works. On Windows the system codec backend is not written yet, and Linux has no system codecs, so there only Motion JPEG, LPCM, MP3 and FLAC input work for now, with FLAC as an audio output. The native VP8/VP9/AV1/Opus codecs are not written yet. See [Roadmap](#roadmap).
 
