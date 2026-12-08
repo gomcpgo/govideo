@@ -1,4 +1,4 @@
-package govideo_test
+package govideo
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"github.com/gomcpgo/govideo/codec/oscodec"
 )
 
-// retryOnVM runs an export that decodes through the system video decoder,
+// retryOnVM runs an export, or any decode, through the system video decoder,
 // and runs it once more if the decoder failed during it on a virtual
 // machine.
 //

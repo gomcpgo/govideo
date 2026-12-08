@@ -2,6 +2,7 @@ package govideo
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"path/filepath"
 	"runtime"
@@ -84,45 +85,66 @@ func TestVideoStreamSteadyState(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.close()
-	decs := &videoDecoders{}
-	defer decs.close()
-	before := oscodec.VideoDecoderStats().Pictures
-	v, err := openVideo(ctx, m, m.stream(videoprobe.Video), 0, 0, DeinterlaceAuto, decs)
+	// The decode is run again if the system decoder fails on a virtual
+	// machine (retryOnVM); what it measures is checked afterwards.
+	var (
+		perFrame      uint64
+		held, unfreed int64
+		idle, frames  int
+	)
+	err = retryOnVM(t, func() error {
+		decs := &videoDecoders{}
+		defer decs.close()
+		before := oscodec.VideoDecoderStats().Pictures
+		v, err := openVideo(ctx, m, m.stream(videoprobe.Video), 0, 0, DeinterlaceAuto, decs)
+		if err != nil {
+			return err
+		}
+		defer v.close()
+		show := func(from, to int) error {
+			for n := from; n < to; n++ {
+				f, seq, err := v.frameAt(time.Duration(n) * time.Second / fps)
+				if err != nil {
+					return err
+				}
+				if seq != int64(n)+1 || f.Width != w || f.Height != h {
+					return fmt.Errorf("frame %d: sequence %d, %dx%d", n, seq, f.Width, f.Height)
+				}
+			}
+			return nil
+		}
+		if err := show(0, 20); err != nil { // the look-ahead fills and the frames are allocated
+			return err
+		}
+		var m0, m1 runtime.MemStats
+		runtime.ReadMemStats(&m0)
+		if err := show(20, count); err != nil {
+			return err
+		}
+		runtime.ReadMemStats(&m1)
+		perFrame = (m1.TotalAlloc - m0.TotalAlloc) / (count - 20)
+		held = oscodec.VideoDecoderStats().Pictures - before
+		v.close()
+		unfreed = oscodec.VideoDecoderStats().Pictures - before
+		idle, frames = len(decs.idle), len(decs.frames)
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer v.close()
-	show := func(from, to int) {
-		for n := from; n < to; n++ {
-			f, seq, err := v.frameAt(time.Duration(n) * time.Second / fps)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if seq != int64(n)+1 || f.Width != w || f.Height != h {
-				t.Fatalf("frame %d: sequence %d, %dx%d", n, seq, f.Width, f.Height)
-			}
-		}
-	}
-	show(0, 20) // the look-ahead fills and the frames are allocated
-	var m0, m1 runtime.MemStats
-	runtime.ReadMemStats(&m0)
-	show(20, count)
-	runtime.ReadMemStats(&m1)
-	perFrame := (m1.TotalAlloc - m0.TotalAlloc) / (count - 20)
 	t.Logf("%d bytes allocated per frame shown; a frame is %d bytes", perFrame, w*h*3/2)
 	if perFrame > w*h*3/2/8 {
 		t.Errorf("%d bytes allocated per frame shown: pictures are not being reused", perFrame)
 	}
 	// The decoder holds no more pictures than the stream is looking at.
-	if out := oscodec.VideoDecoderStats().Pictures - before; out > 4 {
-		t.Errorf("%d pictures held at the end of the stream", out)
+	if held > 4 {
+		t.Errorf("%d pictures held at the end of the stream", held)
 	}
-	v.close()
-	if out := oscodec.VideoDecoderStats().Pictures - before; out != 0 {
-		t.Errorf("%d pictures not released by close", out)
+	if unfreed != 0 {
+		t.Errorf("%d pictures not released by close", unfreed)
 	}
-	if len(decs.idle) != 1 || len(decs.frames) != 1 {
-		t.Errorf("close left %d decoders and %d frames for the next clip, want 1 and 1", len(decs.idle), len(decs.frames))
+	if idle != 1 || frames != 1 {
+		t.Errorf("close left %d decoders and %d frames for the next clip, want 1 and 1", idle, frames)
 	}
 }
 

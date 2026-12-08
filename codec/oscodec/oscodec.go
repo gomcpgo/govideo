@@ -9,10 +9,8 @@
 // The two systems do not have the same codecs. On Windows the decoders and
 // the H.264 encoder are the ones that run in software; HEVC is there only
 // when the HEVC Video Extensions are installed; AAC is decoded in up to six
-// channels; the AAC encoder's sample rates depend on the version of Windows;
-// and the H.264 encoder is not yet driven in a quality-targeted mode
-// (ErrNoQualityMode). What a system lacks is an error that is
-// ErrUnsupported.
+// channels; and the AAC encoder's sample rates depend on the version of
+// Windows. What a system lacks is an error that is ErrUnsupported.
 package oscodec
 
 import (
@@ -83,8 +81,10 @@ func VideoDecoderStats() DecoderStats {
 //
 // Rate control is chosen by Quality and Bitrate. Quality alone asks for a
 // constant picture quality and lets the size follow the content. Bitrate
-// alone asks for a long-term average rate. MaxBitrate may be added to either
-// as a ceiling.
+// alone asks for a long-term average rate. MaxBitrate may be added to a
+// Bitrate as a ceiling; neither system keeps to one in quality mode
+// (VideoToolbox drops the quality for a bit rate, Media Foundation ignores
+// the ceiling).
 type EncodeConfig struct {
 	Width, Height      int
 	FrameNum, FrameDen int64 // frame rate

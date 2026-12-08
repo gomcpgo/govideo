@@ -11,3 +11,6 @@ func HookH264(tune func(*oscodec.EncodeConfig), tap func(*codec.VideoFrame)) (re
 	tuneH264, tapH264 = tune, tap
 	return func() { tuneH264, tapH264 = nil, nil }
 }
+
+// RetryOnVM is retryOnVM, for the tests outside the package.
+var RetryOnVM = retryOnVM

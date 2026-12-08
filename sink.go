@@ -308,6 +308,8 @@ func (o *outputs) close() {
 // h264Quality is the encoder quality setting for each Quality preset. The
 // values were chosen on a corpus of real footage to give the same median
 // picture quality as the average-bit-rate targets they replaced (SPEC §8.1).
+// They were measured on VideoToolbox and again on Media Foundation, whose
+// scale came out close enough for the same three values to serve (§14.1).
 func (o *outputs) h264Quality() float64 {
 	switch o.opts.Quality {
 	case QualityLow:

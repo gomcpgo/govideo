@@ -67,7 +67,9 @@ type ExportOptions struct {
 	// VideoBitrate and AudioBitrate, in bits per second, apply to
 	// ProfileCompatible. VideoBitrate replaces the quality-targeted encoding
 	// that Quality selects with an average bit rate; AudioBitrate overrides
-	// the rate Quality selects.
+	// the rate Quality selects. The video rate is a long-term average: the
+	// Windows encoder comes to it over several seconds, so a clip of a few
+	// seconds can come out well above it.
 	VideoBitrate int
 	AudioBitrate int
 	Progress     func(Progress)

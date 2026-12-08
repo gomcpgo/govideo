@@ -1,4 +1,4 @@
-package govideo_test
+package govideo
 
 import "syscall"
 
