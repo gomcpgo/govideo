@@ -1,6 +1,6 @@
 //go:build !darwin
 
-package govideo_test
+package govideo
 
 // virtualMachine reports false: only the macOS system decoder is retried on
 // a virtual machine (see retryOnVM).
