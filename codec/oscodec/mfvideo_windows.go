@@ -637,6 +637,7 @@ var (
 	encMaxBitRate  = guid{0x9651eae4, 0x39b9, 0x4ebf, [8]byte{0x85, 0xef, 0xd7, 0xf4, 0x44, 0xec, 0x74, 0x65}}
 	encGOPSize     = guid{0x95f31b26, 0x95a4, 0x41aa, [8]byte{0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1}}
 	encBPictures   = guid{0x8d390aac, 0xdc5c, 0x4200, [8]byte{0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2}}
+	encQuality     = guid{0xfcbf57a3, 0x7ea5, 0x4b0c, [8]byte{0x96, 0x44, 0x69, 0xb4, 0x0c, 0x39, 0xc3, 0x91}}
 )
 
 // variant mirrors a VARIANT that holds an unsigned number of 32 bits.
@@ -668,7 +669,13 @@ type mfVideoEncoder struct {
 // with even dimensions. Unless c.Reorder is set samples come out in
 // presentation order and need no composition offsets.
 //
-// It has no quality-targeted mode yet: a Quality gives ErrNoQualityMode.
+// A Quality runs the encoder in its quality mode, at that fraction of its
+// scale of 0 to 100 (CODECAPI_AVEncCommonQuality). Measured on real footage
+// the scale is close to VideoToolbox's, so one setting gives about the same
+// picture on both (SPEC §14.1). MaxBitrate is ignored in that mode. A
+// Bitrate alone is a long-term average that the encoder comes to over
+// seconds, starting from its default quality: a clip of a few seconds can
+// come out at several times the rate asked for.
 func NewH264Encoder(c EncodeConfig) (codec.VideoStreamEncoder, error) {
 	if err := Load(); err != nil {
 		return nil, err
@@ -681,9 +688,6 @@ func NewH264Encoder(c EncodeConfig) (codec.VideoStreamEncoder, error) {
 	}
 	if c.Quality < 0 || c.Quality > 1 {
 		return nil, fmt.Errorf("oscodec: encoder quality %v is outside 0..1", c.Quality)
-	}
-	if c.Quality > 0 {
-		return nil, fmt.Errorf("%w (the Windows encoder's quality scale has not been measured)", ErrNoQualityMode)
 	}
 	t, err := newTransform(&clsidH264Encoder)
 	if err != nil {
@@ -699,11 +703,15 @@ func NewH264Encoder(c EncodeConfig) (codec.VideoStreamEncoder, error) {
 	if bitrate <= 0 {
 		bitrate = 4_000_000
 	}
-	// Rate control: an average bit rate, with a ceiling if one was asked for.
-	const peakConstrained, unconstrained = 1, 2 // eAVEncCommonRateControlMode
+	// Rate control: a quality, or an average bit rate with a ceiling if one
+	// was asked for.
+	const peakConstrained, unconstrained, quality = 1, 2, 3 // eAVEncCommonRateControlMode
 	mode := uint32(unconstrained)
 	if c.MaxBitrate > 0 {
 		mode = peakConstrained
+	}
+	if c.Quality > 0 {
+		mode = quality
 	}
 	bframes := uint32(0)
 	if c.Reorder {
@@ -729,6 +737,9 @@ func NewH264Encoder(c EncodeConfig) (codec.VideoStreamEncoder, error) {
 		set("keyframe interval", &encGOPSize, uint32(key)),
 		set("frame reordering", &encBPictures, bframes),
 	)
+	if err == nil && c.Quality > 0 {
+		err = set("quality", &encQuality, uint32(math.Round(c.Quality*100)))
+	}
 	if err == nil && c.MaxBitrate > 0 {
 		err = set("bit rate ceiling", &encMaxBitRate, uint32(min(c.MaxBitrate, 1<<30)))
 	}

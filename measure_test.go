@@ -28,6 +28,9 @@ import (
 //	    go test . -run TestMeasureH264 -v -timeout 2h
 //
 // GOVIDEO_MEASURE_ONLY, if set, limits the run to file names containing it.
+// GOVIDEO_MEASURE_Q, if set, is a comma-separated list of the quality
+// settings to try in place of the default ones, which span the presets of
+// VideoToolbox; each system encoder has a scale of its own.
 func TestMeasureH264(t *testing.T) {
 	root, dst := os.Getenv("GOVIDEO_TEST_MEDIA"), os.Getenv("GOVIDEO_MEASURE")
 	if root == "" || dst == "" {
@@ -41,6 +44,17 @@ func TestMeasureH264(t *testing.T) {
 	const w, h, fps, seconds = 1280, 720, 30, 5
 	pixels := float64(w * h * fps)
 
+	qualities := []float64{0.45, 0.5, 0.55, 0.6, 0.65, 0.7}
+	if s := os.Getenv("GOVIDEO_MEASURE_Q"); s != "" {
+		qualities = nil
+		for _, f := range strings.Split(s, ",") {
+			q, err := strconv.ParseFloat(strings.TrimSpace(f), 64)
+			if err != nil || q <= 0 || q > 1 {
+				t.Fatalf("GOVIDEO_MEASURE_Q: %q is not a quality above 0 and up to 1", f)
+			}
+			qualities = append(qualities, q)
+		}
+	}
 	type variant struct {
 		name string
 		cfg  oscodec.EncodeConfig
@@ -54,7 +68,7 @@ func TestMeasureH264(t *testing.T) {
 			variants = append(variants, variant{fmt.Sprintf("abr%.3f%s", bpp, suffix),
 				oscodec.EncodeConfig{Bitrate: int(bpp * pixels), Reorder: reorder}})
 		}
-		for _, q := range []float64{0.45, 0.5, 0.55, 0.6, 0.65, 0.7} {
+		for _, q := range qualities {
 			variants = append(variants, variant{fmt.Sprintf("q%.2f%s", q, suffix),
 				oscodec.EncodeConfig{Quality: q, Reorder: reorder}})
 		}
