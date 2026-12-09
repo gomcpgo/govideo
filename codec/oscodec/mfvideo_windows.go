@@ -42,17 +42,21 @@ type mfVideoDecoder struct {
 	data    []byte
 
 	used, restarted, failed bool
+	// gpu says that the transform was given the graphics device, and decodes
+	// there if it can (mfd3d_windows.go).
+	gpu bool
 
 	// times maps the time a sample was given under to the presentation time
 	// of its packet: a sample's time is in units of 100 ns, and a packet's
 	// is wanted back to the nanosecond.
 	times map[int64]time.Duration
 
-	mu   sync.Mutex
-	lay  *layout
-	free []sample // output buffers of lay.size bytes that hold no picture
-	live map[*mfPicture]struct{}
-	out  []codec.TimedPicture
+	mu     sync.Mutex
+	lay    *layout
+	free   []sample  // output buffers of lay.size bytes that hold no picture
+	stages []texture // staging textures that hold no picture
+	live   map[*mfPicture]struct{}
+	out    []codec.TimedPicture
 }
 
 // NewVideoDecoder returns a Media Foundation decoder for an H.264 or HEVC
@@ -124,6 +128,7 @@ func (d *mfVideoDecoder) open() error {
 	} else if t, err = newTransform(&clsidH264Decoder); err != nil {
 		return err
 	}
+	d.gpu = t.useGraphics()
 	const mixedInterlace = 7 // MFVideoInterlace_MixedInterlaceOrProgressive
 	attrs := []attr{aGUID(&mtMajorType, &mediaTypeVideo), aGUID(&mtSubtype, subtype), a32(&mtInterlaceMode, mixedInterlace)}
 	if c.Width > 0 && c.Height > 0 && c.Width < 1<<16 && c.Height < 1<<16 {
@@ -258,6 +263,10 @@ func (d *mfVideoDecoder) shut() {
 		d.free[i].release()
 	}
 	d.free = d.free[:0]
+	for _, st := range d.stages {
+		st.t.release()
+	}
+	d.stages = d.stages[:0]
 	d.mu.Unlock()
 }
 
@@ -286,12 +295,15 @@ func (d *mfVideoDecoder) Restart(c VideoConfig) bool {
 	return true
 }
 
-// mfPicture is a decoded picture: the sample the decoder wrote it to.
+// mfPicture is a decoded picture: the sample the decoder wrote it to, or the
+// staging texture that a picture decoded on the graphics processor was copied
+// to.
 type mfPicture struct {
 	d   *mfVideoDecoder
 	lay *layout
-	s   *comObject // nil once released
+	s   *comObject // nil once released, and for a picture in a texture
 	own sample     // the sample, when it is one of the decoder's buffers
+	tex texture    // the staging texture, when the picture is in one
 }
 
 func (p *mfPicture) Release() {
@@ -302,11 +314,15 @@ func (p *mfPicture) Release() {
 
 // release gives the sample back; the decoder's mutex is held.
 func (p *mfPicture) release() {
-	if p.s == nil {
+	if p.s == nil && p.tex.t == nil {
 		return
 	}
 	d := p.d
 	switch {
+	case p.tex.t != nil && d.t != nil && len(d.stages) < 64:
+		d.stages = append(d.stages, p.tex)
+	case p.tex.t != nil:
+		p.tex.t.release()
 	case p.own.s == nil:
 		p.s.release() // the transform's own sample
 	case d.t != nil && p.lay == d.lay && len(d.free) < 64:
@@ -314,7 +330,7 @@ func (p *mfPicture) release() {
 	default:
 		p.own.release()
 	}
-	p.s, p.own = nil, sample{}
+	p.s, p.own, p.tex = nil, sample{}, texture{}
 	delete(d.live, p)
 	stats.pictures.Add(-1)
 }
@@ -330,11 +346,15 @@ func (d *mfVideoDecoder) releaseAll() {
 }
 
 // planes calls use with the picture's two planes, from its first row and
-// sample on, which are valid until use returns.
-func (p *mfPicture) planes(use func(y, c []byte)) error {
+// sample on, and the length of a row in bytes. The planes are valid until use
+// returns.
+func (p *mfPicture) planes(use func(y, c []byte, stride int)) error {
 	p.d.mu.Lock()
-	s := p.s
+	s, tex := p.s, p.tex
 	p.d.mu.Unlock()
+	if tex.t != nil {
+		return tex.read(p.lay, use)
+	}
 	if s == nil {
 		return errors.New("oscodec: a decoded picture was used after its release")
 	}
@@ -351,7 +371,7 @@ func (p *mfPicture) planes(use func(y, c []byte)) error {
 			short = true
 			return
 		}
-		use(b[yAt:l.rows*l.stride], b[cAt:])
+		use(b[yAt:l.rows*l.stride], b[cAt:], l.stride)
 	})
 	if err == nil && short {
 		err = errors.New("oscodec: decoded frame has no readable planes")
@@ -382,14 +402,14 @@ func (p *mfPicture) Frame(into *codec.VideoFrame) (*codec.VideoFrame, error) {
 	w, h := l.w, l.h
 	cw, ch := (w+1)/2, (h+1)/2
 	var f *codec.VideoFrame
-	err := p.planes(func(y, c []byte) {
+	err := p.planes(func(y, c []byte, stride int) {
 		f = into.Reuse(w, h)
 		f.Matrix, f.FullRange = l.matrix, l.fullRange
 		for r := range h {
-			copy(f.Y[r*w:r*w+w], y[r*l.stride:])
+			copy(f.Y[r*w:r*w+w], y[r*stride:])
 		}
 		for r := range ch {
-			kernels.SplitPairs(f.Cb[r*cw:r*cw+cw], f.Cr[r*cw:r*cw+cw], c[r*l.stride:])
+			kernels.SplitPairs(f.Cb[r*cw:r*cw+cw], f.Cr[r*cw:r*cw+cw], c[r*stride:])
 		}
 	})
 	return f, err
@@ -411,18 +431,18 @@ func (p *mfPicture) deepFrame(into *codec.DeepFrame) (*codec.DeepFrame, error) {
 	w, h := l.w, l.h
 	cw, ch := (w+1)/2, (h+1)/2
 	var f *codec.DeepFrame
-	err := p.planes(func(y, c []byte) {
+	err := p.planes(func(y, c []byte, stride int) {
 		f = into.Reuse(w, h)
 		f.Depth, f.Matrix, f.FullRange = 10, l.matrix, l.fullRange
 		if !l.deep {
 			for r := range h {
-				row := y[r*l.stride:]
+				row := y[r*stride:]
 				for x := range w {
 					f.Y[r*w+x] = uint16(row[x]) * 0x101
 				}
 			}
 			for r := range ch {
-				row := c[r*l.stride:]
+				row := c[r*stride:]
 				for x := range cw {
 					f.Cb[r*cw+x], f.Cr[r*cw+x] = uint16(row[2*x])*0x101, uint16(row[2*x+1])*0x101
 				}
@@ -430,11 +450,11 @@ func (p *mfPicture) deepFrame(into *codec.DeepFrame) (*codec.DeepFrame, error) {
 			return
 		}
 		for r := range h {
-			copy(f.Y[r*w:r*w+w], unsafe.Slice((*uint16)(unsafe.Pointer(&y[r*l.stride])), w))
+			copy(f.Y[r*w:r*w+w], unsafe.Slice((*uint16)(unsafe.Pointer(&y[r*stride])), w))
 		}
 		for r := range ch {
 			kernels.SplitPairs16(f.Cb[r*cw:r*cw+cw], f.Cr[r*cw:r*cw+cw],
-				unsafe.Slice((*uint16)(unsafe.Pointer(&c[r*l.stride])), 2*cw))
+				unsafe.Slice((*uint16)(unsafe.Pointer(&c[r*stride])), 2*cw))
 		}
 	})
 	return f, err
@@ -498,9 +518,23 @@ func (d *mfVideoDecoder) collect() error {
 		}
 		hr, err := d.t.output(func(s *comObject) error {
 			p := &mfPicture{d: d, lay: l, s: s}
-			if d.t.provides {
+			staged := false
+			if d.gpu && d.t.provides {
+				st, ok, err := d.stage(s)
+				if err != nil {
+					return err
+				}
+				if staged = ok; ok {
+					// The picture is the copy; the sample goes back to the
+					// decoder with its texture when this returns.
+					p.s, p.tex = nil, st
+				}
+			}
+			switch {
+			case staged:
+			case d.t.provides:
 				s.call(slotAddRef)
-			} else {
+			default:
 				p.own, d.t.out = d.t.out, sample{}
 			}
 			var key int64
