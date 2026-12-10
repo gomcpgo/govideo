@@ -146,29 +146,97 @@ type AudioOptions struct {
 type CaptionMode int
 
 const (
-	Soft CaptionMode = iota // a selectable subtitle track
-	Burn                    // rendered into the picture (not implemented yet)
+	// Soft puts the captions in a subtitle track that the viewer turns on
+	// and off.
+	Soft CaptionMode = iota
+	// Burn draws the captions into the picture, where every player shows
+	// them and none can hide them. The file then has no subtitle track for
+	// them.
+	Burn
 )
 
-// CaptionStyle controls burned-in captions.
+// CaptionStyle is the look of burned-in captions. The text is centred near
+// the bottom of the picture; a line too long for nine tenths of the canvas
+// width is broken between words. Text is laid out a character at a time,
+// which serves the Latin, Greek and Cyrillic scripts but not those that
+// need shaping, such as Arabic and the Indic scripts.
+//
+// The zero value is DefaultCaptionStyle with its sizes scaled to the canvas
+// height. Once any field is set the others mean what they say, except that
+// a FontSize or MarginV of 0 is still the scaled default and a nil Color is
+// white.
 type CaptionStyle struct {
+	// Font is the path of a TrueType or OpenType font file. Empty is the
+	// built-in typeface, Go Bold.
+	Font       string
 	FontSize   float64     // in canvas pixels
-	Color      color.Color // text colour
-	Outline    color.Color
-	Background color.Color // nil for no box
-	MarginV    int         // distance from the bottom edge, canvas pixels
+	Color      color.Color // of the letters
+	Outline    color.Color // around the letters, a twelfth of FontSize wide; nil for none
+	Background color.Color // a box behind the text, which may be translucent; nil for none
+	MarginV    int         // from the bottom of the canvas to the bottom of the text, in canvas pixels
 }
 
-// DefaultCaptionStyle is white text with a black outline near the bottom.
+// DefaultCaptionStyle is white text with a black outline near the bottom,
+// with sizes for a canvas 1080 pixels high.
 var DefaultCaptionStyle = CaptionStyle{FontSize: 48, Color: color.White, Outline: color.Black, MarginV: 60}
 
 // CaptionOptions configures captions added with AddCaptions.
 type CaptionOptions struct {
 	Mode     CaptionMode
-	Style    CaptionStyle
+	Style    CaptionStyle  // for Burn
 	Offset   time.Duration // shift applied to every cue
 	Language string        // ISO 639-2 code of the subtitle track
 	Sidecar  bool          // also write a .vtt file next to the output
+}
+
+// Anchor names a point of the canvas: its centre, a corner, or the middle
+// of an edge. An overlay anchored there has its own point of that name on
+// it, so AnchorBottomRight puts the overlay in the bottom right corner.
+type Anchor int
+
+const (
+	AnchorCenter Anchor = iota
+	AnchorTopLeft
+	AnchorTop
+	AnchorTopRight
+	AnchorLeft
+	AnchorRight
+	AnchorBottomLeft
+	AnchorBottom
+	AnchorBottomRight
+)
+
+// OverlayOptions configures an image laid over the picture with AddOverlay.
+// The zero value shows the image for the whole timeline, in the middle of
+// the canvas, at its own size.
+type OverlayOptions struct {
+	// Start is when the overlay appears, on the timeline, and Duration how
+	// long it is shown. A Duration of 0 shows it to the end.
+	Start, Duration time.Duration
+
+	// Width and Height are the size of the overlay as fractions of the
+	// canvas width and height: Width 0.15 makes it 15% of the canvas wide.
+	// With one of them 0 the other follows from the shape of the image; with
+	// both 0 the image is shown at its own size, a pixel of it to a pixel of
+	// the canvas. With both set the image is stretched to them.
+	Width, Height float64
+
+	// Anchor is the point of the canvas the overlay is placed against, and
+	// X and Y move it from there, as fractions of the canvas width and
+	// height: with AnchorBottomRight, X -0.02 and Y -0.03 leave a margin of
+	// 2% of the width to its right and 3% of the height below it. The
+	// overlay is placed on whole pixels and may lie partly outside the
+	// canvas.
+	Anchor Anchor
+	X, Y   float64
+
+	// Opacity is how much of the overlay shows where the image is opaque: 1
+	// all of it, 0.5 half, mixed with the picture under it. 0 means 1.
+	Opacity float64
+
+	// FadeIn and FadeOut are how long the overlay takes to appear at its
+	// start and to disappear at its end, within the time it is shown.
+	FadeIn, FadeOut time.Duration
 }
 
 type itemKind int
@@ -218,14 +286,20 @@ type captionItem struct {
 	opts CaptionOptions
 }
 
+type overlayItem struct {
+	path string
+	opts OverlayOptions
+}
+
 // Timeline is an ordered sequence of clips, still images and generated
-// segments, plus audio
-// files and captions laid over it. Nothing is read until Export.
+// segments, plus audio files, captions and images laid over it. Nothing is
+// read until Export.
 type Timeline struct {
 	canvas   Canvas
 	items    []item
 	audio    []audioItem
 	captions []captionItem
+	overlays []overlayItem
 }
 
 // NewTimeline returns an empty timeline with the given canvas.
@@ -257,7 +331,18 @@ func (t *Timeline) AddAudio(path string, o AudioOptions) {
 	t.audio = append(t.audio, audioItem{path, o})
 }
 
-// AddCaptions attaches an SRT or WebVTT file, timed against the timeline.
+// AddCaptions attaches an SRT or WebVTT file, timed against the timeline:
+// as a subtitle track, or drawn into the picture (CaptionOptions.Mode).
 func (t *Timeline) AddCaptions(path string, o CaptionOptions) {
 	t.captions = append(t.captions, captionItem{path, o})
+}
+
+// AddOverlay lays an image over the picture: a logo in a corner, a
+// watermark. The image may be a PNG, GIF, WebP or JPEG file; where it is
+// transparent or translucent the picture under it shows. It lies over
+// whatever the timeline shows while it is on, fades and transitions
+// included, and under burned-in captions; an overlay added later lies over
+// those added before.
+func (t *Timeline) AddOverlay(path string, o OverlayOptions) {
+	t.overlays = append(t.overlays, overlayItem{path, o})
 }

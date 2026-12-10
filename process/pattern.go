@@ -6,12 +6,9 @@ import (
 	"image/color"
 	"image/draw"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/image/font"
-	"golang.org/x/image/font/gofont/gobold"
-	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
 )
 
@@ -98,38 +95,6 @@ func Checker(w, h, cell int, a, b color.Color) *image.RGBA {
 	return img
 }
 
-var (
-	fontOnce sync.Once
-	fontData *opentype.Font
-	fontErr  error
-
-	faceMu sync.Mutex
-	faces  = map[int]font.Face{} // by size in 1/4 pixels
-)
-
-// face returns the built-in typeface (Go Bold, Latin only) at a pixel size.
-func face(size float64) (font.Face, error) {
-	fontOnce.Do(func() { fontData, fontErr = opentype.Parse(gobold.TTF) })
-	if fontErr != nil {
-		return nil, fontErr
-	}
-	key := int(size*4 + 0.5)
-	faceMu.Lock()
-	defer faceMu.Unlock()
-	if f := faces[key]; f != nil {
-		return f, nil
-	}
-	f, err := opentype.NewFace(fontData, &opentype.FaceOptions{Size: float64(key) / 4, DPI: 72, Hinting: font.HintingFull})
-	if err != nil {
-		return nil, err
-	}
-	if len(faces) > 64 {
-		clear(faces)
-	}
-	faces[key] = f
-	return f, nil
-}
-
 // DrawText draws text centred on (cx, cy) in the given colour. Lines are
 // separated by "\n". size is the type size in pixels; it is reduced when
 // needed so the widest line fits within maxWidth (0 means the image width).
@@ -143,11 +108,16 @@ func DrawText(img *image.RGBA, text string, cx, cy int, size float64, maxWidth i
 		maxWidth = img.Bounds().Dx()
 	}
 	size = min(size, 2048)
+	ft, err := builtinFont()
+	if err != nil {
+		return err
+	}
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
 	var f font.Face
 	for {
-		var err error
-		if f, err = face(size); err != nil {
-			return fmt.Errorf("process: text: %w", err)
+		if f, err = ft.face(size); err != nil {
+			return err
 		}
 		widest := 0
 		for _, l := range lines {

@@ -1,4 +1,4 @@
-# govideo
+native Opus/VP8/VP9 decoders |# govideo
 
 A Go package for combining video clips, still images, audio tracks and captions into one exported video, plus `videoprobe`, a pure-Go media inspector (an `ffprobe` subset).
 
@@ -79,7 +79,11 @@ tl.AddClip("intro.mov", govideo.ClipOptions{
     FadeOut:    time.Second,
 })
 tl.AddAudio("music.wav", govideo.AudioOptions{Mode: govideo.Mix, Gain: 0.3, FadeOut: 2 * time.Second})
-tl.AddCaptions("subs.srt", govideo.CaptionOptions{Sidecar: true})
+tl.AddOverlay("logo.png", govideo.OverlayOptions{ // a logo in the corner, for the whole video
+    Anchor: govideo.AnchorBottomRight, X: -0.02, Y: -0.03, Width: 0.12, Opacity: 0.8,
+})
+tl.AddCaptions("subs.srt", govideo.CaptionOptions{Sidecar: true})   // a subtitle track
+tl.AddCaptions("subs.srt", govideo.CaptionOptions{Mode: govideo.Burn}) // or drawn into the picture
 
 err := tl.Export(ctx, "out.mp4", govideo.ExportOptions{
     Profile:  govideo.ProfileAuto, // H.264 + AAC where the system has the encoders
@@ -107,7 +111,8 @@ What works today:
 - **Audio** from WAV, MP3 and FLAC files or the audio track of any supported clip: mixed into the programme with gain and fades, carried as a separate track, or replacing the programme audio. Everything is resampled to 48 kHz stereo.
 - **MP3** is decoded by a decoder written in Go, on every platform: MPEG-1, MPEG-2 and MPEG-2.5 layer III, in `.mp3` files and in MP4, MOV, Matroska and AVI. A file whose header states the encoder's delay starts where its sound does, without the silence an MP3 file otherwise begins with, and a trim far into a long file does not decode what comes before it. Layers I and II (`.mp2`) and free-format streams are not decoded.
 - **FLAC** is decoded by a decoder written in Go, on every platform: every sample size from 4 to 32 bits, 1 to 8 channels, blocks of fixed or varying size, in `.flac` files and in MP4 and Matroska. Decoding is exact, and tested to be: a FLAC file carries a checksum of its sound, and the standard's example files and the IETF decoder test files all decode to theirs. A trim far into a long file goes to its place without reading what comes before, though a `.flac` file has no index: a frame is found by its number. A frame that fails its checksum is silence of its own length, so the sound after damage stays in place. What govideo writes as `.flac` it reads back to the sample.
-- **Captions** from SRT or WebVTT as a soft subtitle track (`tx3g`), with an optional `.vtt` sidecar for web players.
+- **Images laid over the video** (`AddOverlay`): a logo in a corner, a watermark. A PNG, GIF, WebP or JPEG file, placed against a corner, an edge or the centre of the canvas, at its own size or a fraction of the canvas, for all of the timeline or part of it, with an opacity and fades. The image's transparency is kept through scaling, so no fringe of the colour under its transparent parts shows at its edges. A frame costs what the image covers of it, whatever the size of the image file.
+- **Captions** from SRT or WebVTT: as a soft subtitle track (`tx3g`), with an optional `.vtt` sidecar for web players, or drawn into the picture (`Burn`), where every player shows them. Burned-in captions are centred near the bottom, long lines are broken between words, and captions that overlap in time are stacked. `CaptionStyle` sets the type size, the colours of the letters and of an outline, a box behind the text, the margin, and a TrueType or OpenType font file; without one the text is set in Go Bold. Text is laid out a character at a time, which serves the Latin, Greek and Cyrillic scripts; scripts that need shaping (Arabic, the Indic scripts) and right-to-left text are not supported.
 - **Export**, with the index at the front of the file (faststart), in `.mp4` or `.mov`:
   - `ProfileCompatible`: H.264 High + AAC-LC, tagged BT.709. macOS and Windows. Video is encoded to a picture quality chosen by `Quality`, so the size follows the content: a slide show comes out small, a busy scene keeps its detail and takes what it needs. Where the system encoder has no quality mode (Intel Macs without a hardware encoder) an average bit rate chosen from the picture size is used. Set `VideoBitrate` when you need a predictable size instead (the two cannot be combined: the system encoder has no quality mode with a ceiling). The rate is a long-term average: the Windows encoder comes to it over several seconds, so a clip of a few seconds can come out well above it. `AudioBitrate` sets the audio rate.
   - `ProfileIntermediate`: Motion JPEG + 16-bit LPCM, using only native codecs, on every platform. The files are large; this is a format that editors and ffmpeg read, not a delivery format.
@@ -118,7 +123,7 @@ What works today:
   - `.m4a`: AAC-LC from the system encoder, on macOS and Windows. The Windows encoder has no 8 or 12 kHz output. `Bitrate` is taken to the nearest rate the encoder has for the layout; left at 0, the encoder chooses (24 kbit/s for 16 kHz mono, about 11 MB an hour; 128 kbit/s for 48 kHz stereo).
   - The file is as long as the timeline to the sample, and segments start and end on the sample nearest their time, not on a frame of the canvas. An `AddAudio` file in `Track` mode, which is a separate track of a video, is left out.
 
-Known limits: the tone curve for HDR sources is a fixed one that suits camera footage (a film graded for HDR comes out a little dark), PQ light above 1000 cd/m² comes out white, and Dolby Vision and HDR10+ metadata are not used; deinterlacing rebuilds each field on its own, so a stream marked interlaced whose pictures are not loses vertical detail (set `ClipOptions.Deinterlace` to `DeinterlaceOff` for such a clip, or to a field order for an interlaced stream that is not marked); H.264 output has no B-frames (on the system encoder they did not make files smaller); captions cannot be burned in yet.
+Known limits: the tone curve for HDR sources is a fixed one that suits camera footage (a film graded for HDR comes out a little dark), PQ light above 1000 cd/m² comes out white, and Dolby Vision and HDR10+ metadata are not used; deinterlacing rebuilds each field on its own, so a stream marked interlaced whose pictures are not loses vertical detail (set `ClipOptions.Deinterlace` to `DeinterlaceOff` for such a clip, or to a field order for an interlaced stream that is not marked); H.264 output has no B-frames (on the system encoder they did not make files smaller); an overlay stands still (it has no pan or zoom) and is always an image, not a clip; burned-in captions have one style for a whole file, and the markup of a caption file (italics, colours, positions) is dropped.
 
 Anything that needs a codec this host lacks fails with `*govideo.ErrCodecUnavailable`, which names the codec, the operation and the reason. That includes streams the system decoder refuses (AAC Main and LTP profiles, for example) and HEIC stills. A file in a container that is recognised but not read (MPEG-TS, MXF, Ogg and others) fails with `*videoprobe.UnsupportedFormatError`. `govideo.Codecs()` lists what is usable.
 
@@ -138,7 +143,7 @@ No FFmpeg/libav code is used. FFmpeg and ffprobe binaries are run only by the te
 | Phase | Adds |
 |---|---|
 | 0 (done) | Containers, `videoprobe`, timeline, scaling, stills, LPCM audio mixing, soft captions, codec registry, test oracle |
-| 1 (in progress) | Done: macOS and Windows system codecs (H.264, HEVC decode, AAC), H.264 + AAC export, generated segments, AVI input, deinterlacing of H.264, fades, crossfades, pan and zoom on stills, single frames (`Frame`), MP3 in `videoprobe`, audio-only export (`ExportAudio`), a native FLAC encoder, native MP3 and FLAC decoders, HDR to SDR tone mapping, vector code for scaling, blending, colour conversion, tone mapping and audio resampling. To do: hardware codecs on Windows, native Opus/VP8/VP9 decoders, burned-in captions |
+| 1 (in progress) | Done: macOS and Windows system codecs (H.264, HEVC decode, AAC), H.264 + AAC export, generated segments, AVI input, deinterlacing of H.264, fades, crossfades, pan and zoom on stills, single frames (`Frame`), MP3 in `videoprobe`, audio-only export (`ExportAudio`), a native FLAC encoder, native MP3 and FLAC decoders, HDR to SDR tone mapping, images laid over the video, burned-in captions, vector code for scaling, blending, colour conversion, tone mapping and audio resampling. To do: hardware codecs on Windows, native Opus/VP8/VP9 decoders, burned-in captions |
 | 2 | Native AV1 decoder and encoder, Opus encoder, AV1 + Opus export, Linux end to end |
 | 3 | MPEG-TS, interlaced sources in other codecs, AC-3, ProRes via macOS, and other archive formats |
 | 4 | SIMD and encoder efficiency |
