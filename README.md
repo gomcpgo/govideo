@@ -159,6 +159,8 @@ go run ./internal/testreport ./...
 
 It takes the arguments of `go test`. With `GOVIDEO_ORACLE_STRICT=1` a test that would skip for want of ffmpeg fails instead; CI sets it on every runner.
 
+Some fixtures are made by an encoder that only some machines have: VideoToolbox's on macOS, and on Windows NVIDIA's (`h264_nvenc`, `hevc_nvenc`), Intel's (`h264_qsv`, `hevc_qsv`) and Media Foundation's own (`h264_mf`). They are skipped where ffmpeg cannot make them, also with `GOVIDEO_ORACLE_STRICT=1`. The NVIDIA encoders of ffmpeg 9.1 need NVIDIA driver 610.00 or later; with an older driver their fixtures are skipped, and the reason given is ffmpeg's message.
+
 CI runs the suite three ways on each platform: as above, with `GOEXPERIMENT=simd` (the vector kernels, which are held to the scalar ones bit for bit), and with `-tags purego`.
 
 Test media is generated at test time and never committed, apart from two WebP stills of a few hundred bytes written out in `webp_test.go`.
