@@ -7,18 +7,34 @@ package oscodec
 // and is handed a device manager decodes with the video decoder of that
 // device (DXVA), and gives its pictures as textures in samples of its own.
 //
+// A transform that has the device is still free to give a picture in memory,
+// and one that does is read as it always was. A stream it refuses because of
+// the device (a picture too large for the graphics processor) is given to a
+// transform without one (mfVideoDecoder.open).
+//
 // The decoder has a fixed number of those textures, and waits without end
-// for one to come back when all are out, so a picture never keeps one: it is
-// copied, on the graphics processor, into a staging texture of the decoder's
-// own, and the decoder's is given back at once. The copy is only queued, and
-// so is the decoding before it: the processor waits for both when it reads
-// the staging texture, which is when the picture is shown and not before.
+// for one to come back when all are out. It is asked for a few more than it
+// needs (MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT), and that many pictures may keep
+// theirs; the rest are copied, on the graphics processor, into staging
+// textures of the decoder's own, and the decoder's given back.
+//
+// To be read, a picture has to be in a staging texture, and that copy is what
+// costs: on an integrated adapter it took two thirds of the time of a
+// picture of 2160 lines (SPEC §14.1). So a picture is copied when it is
+// read, and one that is dropped unread, as every picture before a cut is and
+// three in four of a clip shown at a quarter of its rate, is never copied.
+// Only when pictures are being read one after another is each copied as soon
+// as it is decoded: the copy is queued, like the decoding before it, and the
+// graphics processor then does both while the processor is busy with the
+// picture before.
 //
 // The constants and the order of each interface's methods are those of the
-// Windows SDK headers (d3d11.h, d3d10.h, dxgi.h, mfobjects.h, mftransform.h).
+// Windows SDK headers (d3d11.h, d3d10.h, dxgi.h, mfobjects.h, mftransform.h,
+// winerror.h).
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"sync"
@@ -33,17 +49,24 @@ var (
 
 	// An attribute of a transform: it can decode on a Direct3D 11 device.
 	d3d11Aware = guid{0x206b4fc8, 0xfcf9, 0x4c51, [8]byte{0xaf, 0xe3, 0x97, 0x64, 0x36, 0x9e, 0x33, 0xa0}}
+	// Attributes a transform is given: how many output samples it is to have
+	// beyond its own needs (MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT, and the same
+	// for progressive streams).
+	minimumSamples            = guid{0x851745d5, 0xc3d6, 0x476d, [8]byte{0x95, 0x27, 0x49, 0x8e, 0xf2, 0xd1, 0x0d, 0x18}}
+	minimumSamplesProgressive = guid{0x0f5523a5, 0x1cb2, 0x47c5, [8]byte{0xa5, 0x50, 0x2e, 0xeb, 0x84, 0xb4, 0xd1, 0x4a}}
 )
 
 const (
 	msgSetD3DManager = 2 // MFT_MESSAGE_SET_D3D_MANAGER
 
-	slotEnumAdapters            = 7  // IDXGIFactory
+	slotEnumAdapters1           = 12 // IDXGIFactory1
+	slotAdapterGetDesc1         = 10 // IDXGIAdapter1
 	slotSetMultithreadProtected = 5  // ID3D10Multithread
 	slotResetDevice             = 7  // IMFDXGIDeviceManager
 	slotGetResource             = 3  // IMFDXGIBuffer
 	slotGetSubresourceIndex     = 4  // IMFDXGIBuffer
 	slotCreateTexture2D         = 5  // ID3D11Device
+	slotGetDeviceRemovedReason  = 39 // ID3D11Device
 	slotGetDesc                 = 10 // ID3D11Texture2D
 	slotMap                     = 14 // ID3D11DeviceContext
 	slotUnmap                   = 15 // ID3D11DeviceContext
@@ -53,96 +76,181 @@ const (
 	formatP010 = 104 // DXGI_FORMAT_P010
 )
 
-// graphics is the Direct3D 11 device the decoders share, made once and kept
-// for the life of the process; manager is nil on a machine without one.
+// device is a Direct3D 11 device with the manager that decoders are handed
+// it through. It is never released: a picture may outlive the decoder that
+// made it, and its texture is read through the device's context.
+type device struct {
+	manager, dev, ctx *comObject // IMFDXGIDeviceManager, ID3D11Device, ID3D11DeviceContext
+}
+
+// graphics is the device the decoders of the process share.
 var graphics struct {
-	once                     sync.Once
-	manager, device, context *comObject // IMFDXGIDeviceManager, ID3D11Device, ID3D11DeviceContext
+	sync.Mutex
+	tried  bool
+	device *device // nil when none could be made
 }
 
-// graphicsDevice makes the device, if it can be made. It is the default
-// adapter's unless GOVIDEO_MF_ADAPTER numbers another (an experiment's
-// switch: see useGraphics).
-func graphicsDevice() bool {
-	graphics.once.Do(func() {
-		var create, createManager, createFactory proc
-		if systemProcs("d3d11.dll", []string{"D3D11CreateDevice"}, []*proc{&create}) != nil ||
-			systemProcs("mfplat.dll", []string{"MFCreateDXGIDeviceManager"}, []*proc{&createManager}) != nil {
-			return
-		}
-		const (
-			driverUnknown  = 0     // D3D_DRIVER_TYPE_UNKNOWN: the adapter given
-			driverHardware = 1     // D3D_DRIVER_TYPE_HARDWARE
-			videoSupport   = 0x800 // D3D11_CREATE_DEVICE_VIDEO_SUPPORT
-			sdkVersion     = 7     // D3D11_SDK_VERSION
-		)
-		var adapter *comObject
-		driver := uintptr(driverHardware)
-		if n, err := strconv.Atoi(os.Getenv("GOVIDEO_MF_ADAPTER")); err == nil && n >= 0 {
-			var factory *comObject
-			if systemProcs("dxgi.dll", []string{"CreateDXGIFactory1"}, []*proc{&createFactory}) != nil ||
-				failed(createFactory.call(uintptr(unsafe.Pointer(&iidDXGIFactory1)), uintptr(unsafe.Pointer(&factory)))) {
-				return
-			}
-			hr := factory.call(slotEnumAdapters, uintptr(n), uintptr(unsafe.Pointer(&adapter)))
-			factory.release()
-			if failed(hr) {
-				return
-			}
-			defer adapter.release()
-			driver = driverUnknown
-		}
-		var dev, ctx *comObject
-		var level uint32
-		if hr := create.call(uintptr(unsafe.Pointer(adapter)), driver, 0, videoSupport, 0, 0, sdkVersion,
-			uintptr(unsafe.Pointer(&dev)), uintptr(unsafe.Pointer(&level)), uintptr(unsafe.Pointer(&ctx))); failed(hr) {
-			return
-		}
-		// The decoder uses the device from threads of its own.
-		var mt *comObject
-		if hr := dev.call(slotQueryInterface, uintptr(unsafe.Pointer(&iidMultithread)), uintptr(unsafe.Pointer(&mt))); failed(hr) {
-			dev.release()
-			ctx.release()
-			return
-		}
-		mt.call(slotSetMultithreadProtected, 1)
-		mt.release()
-		var token uint32
-		var mgr *comObject
-		if hr := createManager.call(uintptr(unsafe.Pointer(&token)), uintptr(unsafe.Pointer(&mgr))); failed(hr) {
-			dev.release()
-			ctx.release()
-			return
-		}
-		if hr := mgr.call(slotResetDevice, uintptr(unsafe.Pointer(dev)), uintptr(token)); failed(hr) {
-			mgr.release()
-			dev.release()
-			ctx.release()
-			return
-		}
-		graphics.manager, graphics.device, graphics.context = mgr, dev, ctx
-	})
-	return graphics.manager != nil
+// adapterDesc mirrors DXGI_ADAPTER_DESC1.
+type adapterDesc struct {
+	description                [128]uint16
+	vendor, id, subsystem, rev uint32
+	video, system, shared      uintptr
+	luid                       [8]byte
+	flags                      uint32
 }
 
-// useGraphics hands a transform the device manager, and reports whether the
-// transform took it: whether it will decode on the graphics processor.
+// graphicsDevice returns the device, which is made at the first call, or nil
+// on a machine that has none to decode with. It is the device of the first
+// adapter the system lists, which is what a program that does not choose is
+// given: on a laptop with two, the integrated one where this was tried.
+// An adapter that is the system's renderer in software (what a machine
+// without a graphics processor has, and a remote session may) is no use: it
+// has no video decoder.
 //
-// It is an experiment, on only where GOVIDEO_MF_GPU is set.
-func (t *transform) useGraphics() bool {
-	if os.Getenv("GOVIDEO_MF_GPU") == "" {
+// GOVIDEO_MF_ADAPTER numbers another adapter, from 0: for tests, and for
+// finding out which adapter a fault belongs to.
+func graphicsDevice() *device {
+	graphics.Lock()
+	defer graphics.Unlock()
+	if !graphics.tried {
+		graphics.tried = true
+		graphics.device = newDevice()
+	}
+	return graphics.device
+}
+
+func newDevice() *device {
+	var create, createManager, createFactory proc
+	if systemProcs("d3d11.dll", []string{"D3D11CreateDevice"}, []*proc{&create}) != nil ||
+		systemProcs("mfplat.dll", []string{"MFCreateDXGIDeviceManager"}, []*proc{&createManager}) != nil ||
+		systemProcs("dxgi.dll", []string{"CreateDXGIFactory1"}, []*proc{&createFactory}) != nil {
+		return nil
+	}
+	const (
+		driverUnknown   = 0     // D3D_DRIVER_TYPE_UNKNOWN: the adapter given
+		videoSupport    = 0x800 // D3D11_CREATE_DEVICE_VIDEO_SUPPORT
+		sdkVersion      = 7     // D3D11_SDK_VERSION
+		adapterSoftware = 2     // DXGI_ADAPTER_FLAG_SOFTWARE
+	)
+	n, err := strconv.Atoi(os.Getenv("GOVIDEO_MF_ADAPTER"))
+	if err != nil || n < 0 {
+		n = 0
+	}
+	var factory, adapter *comObject
+	if failed(createFactory.call(uintptr(unsafe.Pointer(&iidDXGIFactory1)), uintptr(unsafe.Pointer(&factory)))) {
+		return nil
+	}
+	hr := factory.call(slotEnumAdapters1, uintptr(n), uintptr(unsafe.Pointer(&adapter)))
+	factory.release()
+	if failed(hr) {
+		return nil
+	}
+	defer adapter.release()
+	var desc adapterDesc
+	if failed(adapter.call(slotAdapterGetDesc1, uintptr(unsafe.Pointer(&desc)))) {
+		return nil
+	}
+	if desc.flags&adapterSoftware != 0 {
+		return nil
+	}
+	g := &device{}
+	var level uint32
+	if hr := create.call(uintptr(unsafe.Pointer(adapter)), driverUnknown, 0, videoSupport, 0, 0, sdkVersion,
+		uintptr(unsafe.Pointer(&g.dev)), uintptr(unsafe.Pointer(&level)), uintptr(unsafe.Pointer(&g.ctx))); failed(hr) {
+		return nil
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			g.manager.release()
+			g.ctx.release()
+			g.dev.release()
+		}
+	}()
+	// The decoder uses the device from threads of its own.
+	var mt *comObject
+	if hr := g.dev.call(slotQueryInterface, uintptr(unsafe.Pointer(&iidMultithread)), uintptr(unsafe.Pointer(&mt))); failed(hr) {
+		return nil
+	}
+	mt.call(slotSetMultithreadProtected, 1)
+	mt.release()
+	var token uint32
+	if hr := createManager.call(uintptr(unsafe.Pointer(&token)), uintptr(unsafe.Pointer(&g.manager))); failed(hr) {
+		return nil
+	}
+	if hr := g.manager.call(slotResetDevice, uintptr(unsafe.Pointer(g.dev)), uintptr(token)); failed(hr) {
+		return nil
+	}
+	ok = true
+	return g
+}
+
+// lost reports whether the system has taken the device away, as it does when
+// the driver is replaced or stops answering. Such a device is forgotten, so
+// that the next decoder is given a new one; what was being decoded on it is
+// not recovered.
+func (g *device) lost() bool {
+	if !failed(g.dev.call(slotGetDeviceRemovedReason)) {
 		return false
 	}
+	graphics.Lock()
+	if graphics.device == g {
+		graphics.device, graphics.tried = nil, false
+	}
+	graphics.Unlock()
+	return true
+}
+
+// failure is the error of a call on the device that returned a failing
+// HRESULT, which says so when the cause is that the device is gone.
+func (g *device) failure(what string, hr uint32) error {
+	if g.lost() {
+		return fmt.Errorf("oscodec: %s failed: the graphics device was lost (HRESULT 0x%08X)", what, hr)
+	}
+	return mfErr(what, hr)
+}
+
+// useGraphics hands a transform the device manager, before its types are
+// set, and returns the device if the transform took it: it then decodes on
+// the graphics processor what that can decode. GOVIDEO_MF_GPU=0 in the
+// environment keeps every decoder of the process in software, to find out
+// whether a fault is the graphics driver's.
+func (t *transform) useGraphics() *device {
+	if os.Getenv("GOVIDEO_MF_GPU") == "0" {
+		return nil
+	}
+	var own *comObject
+	if hr := t.mft.call(slotGetAttributes, uintptr(unsafe.Pointer(&own))); failed(hr) || own == nil {
+		return nil
+	}
+	aware, _ := get32(own, &d3d11Aware)
+	own.release()
+	if aware == 0 {
+		return nil
+	}
+	g := graphicsDevice()
+	if g == nil {
+		return nil
+	}
+	if failed(t.mft.call(slotProcessMessage, msgSetD3DManager, uintptr(unsafe.Pointer(g.manager)))) {
+		return nil
+	}
+	return g
+}
+
+// askSamples asks a transform that decodes on the device for n output
+// samples more than it needs for itself, which are those that may be out at
+// once without the transform waiting for one, and reports whether it took
+// the request. It is made before the transform's types are set.
+func (t *transform) askSamples(n int) bool {
 	var own *comObject
 	if hr := t.mft.call(slotGetAttributes, uintptr(unsafe.Pointer(&own))); failed(hr) || own == nil {
 		return false
 	}
-	aware, _ := get32(own, &d3d11Aware)
-	own.release()
-	if aware == 0 || !graphicsDevice() {
-		return false
-	}
-	return !failed(t.mft.call(slotProcessMessage, msgSetD3DManager, uintptr(unsafe.Pointer(graphics.manager))))
+	defer own.release()
+	// One count is for a stream of frames and the other for one of fields.
+	return !failed(own.call(slotSetUINT32, uintptr(unsafe.Pointer(&minimumSamples)), uintptr(n))) &&
+		!failed(own.call(slotSetUINT32, uintptr(unsafe.Pointer(&minimumSamplesProgressive)), uintptr(n)))
 }
 
 // textureDesc mirrors D3D11_TEXTURE2D_DESC.
@@ -155,24 +263,40 @@ type textureDesc struct {
 // texture is a staging texture: one the processor can read.
 type texture struct {
 	t    *comObject
+	g    *device
 	desc textureDesc
 }
 
-// stage queues a copy of the texture of a sample the decoder gave into a
-// staging texture, and returns that. ok is false, with no error, for a
-// sample that holds no texture: its picture is in memory.
-func (d *mfVideoDecoder) stage(s *comObject) (st texture, ok bool, err error) {
-	var buf, dxgi, tex *comObject
+// isTexture reports whether a sample the decoder gave holds a texture, and
+// not a picture in memory.
+func isTexture(s *comObject) bool {
+	var buf, dxgi *comObject
 	if hr := s.call(slotConvertToContiguos, uintptr(unsafe.Pointer(&buf))); failed(hr) {
-		return texture{}, false, mfErr("reading a sample", hr)
+		return false
 	}
 	defer buf.release()
 	if hr := buf.call(slotQueryInterface, uintptr(unsafe.Pointer(&iidDXGIBuffer)), uintptr(unsafe.Pointer(&dxgi))); failed(hr) {
-		return texture{}, false, nil
+		return false
+	}
+	dxgi.release()
+	return true
+}
+
+// stage queues a copy of the texture of a sample the decoder gave, a texture
+// of device g, into a staging texture, and returns that. The decoder's mutex
+// is held.
+func (d *mfVideoDecoder) stage(g *device, s *comObject) (st texture, err error) {
+	var buf, dxgi, tex *comObject
+	if hr := s.call(slotConvertToContiguos, uintptr(unsafe.Pointer(&buf))); failed(hr) {
+		return texture{}, mfErr("reading a sample", hr)
+	}
+	defer buf.release()
+	if hr := buf.call(slotQueryInterface, uintptr(unsafe.Pointer(&iidDXGIBuffer)), uintptr(unsafe.Pointer(&dxgi))); failed(hr) {
+		return texture{}, mfErr("reading a texture", hr)
 	}
 	defer dxgi.release()
 	if hr := dxgi.call(slotGetResource, uintptr(unsafe.Pointer(&iidTexture2D)), uintptr(unsafe.Pointer(&tex))); failed(hr) {
-		return texture{}, false, mfErr("reading a texture", hr)
+		return texture{}, g.failure("reading a texture", hr)
 	}
 	defer tex.release()
 	// The decoder's textures are the layers of one array.
@@ -186,29 +310,28 @@ func (d *mfVideoDecoder) stage(s *comObject) (st texture, ok bool, err error) {
 		limit        = 1 << 15
 	)
 	if from.width < 1 || from.height < 1 || from.width > limit || from.height > limit {
-		return texture{}, false, errors.New("oscodec: the decoder gave a texture of no size")
+		return texture{}, errors.New("oscodec: the decoder gave a texture of no size")
 	}
+	st.g = g
 	st.desc = textureDesc{width: from.width, height: from.height, mips: 1, array: 1, format: from.format,
 		sampleCount: 1, usage: usageStaging, cpuAccess: cpuRead}
-	d.mu.Lock()
 	for n := len(d.stages); n > 0 && st.t == nil; n = len(d.stages) {
 		last := d.stages[n-1]
 		d.stages = d.stages[:n-1]
-		if last.desc == st.desc {
+		if last.desc == st.desc && last.g == g {
 			st.t = last.t
 		} else {
 			last.t.release() // of a picture size the stream has left
 		}
 	}
-	d.mu.Unlock()
 	if st.t == nil {
-		if hr := graphics.device.call(slotCreateTexture2D, uintptr(unsafe.Pointer(&st.desc)), 0, uintptr(unsafe.Pointer(&st.t))); failed(hr) {
-			return texture{}, false, mfErr("making a texture to read pictures from", hr)
+		if hr := g.dev.call(slotCreateTexture2D, uintptr(unsafe.Pointer(&st.desc)), 0, uintptr(unsafe.Pointer(&st.t))); failed(hr) {
+			return texture{}, g.failure("making a texture to read pictures from", hr)
 		}
 	}
-	graphics.context.call(slotCopySubresourceRegion, uintptr(unsafe.Pointer(st.t)), 0, 0, 0, 0,
+	g.ctx.call(slotCopySubresourceRegion, uintptr(unsafe.Pointer(st.t)), 0, 0, 0, 0,
 		uintptr(unsafe.Pointer(tex)), uintptr(index), 0)
-	return st, true, nil
+	return st, nil
 }
 
 // read calls use with the two planes of the picture in a staging texture,
@@ -228,9 +351,9 @@ func (x texture) read(l *layout, use func(y, c []byte, stride int)) error {
 		data            *byte
 		rowPitch, depth uint32
 	}
-	ctx := graphics.context
+	ctx := x.g.ctx
 	if hr := ctx.call(slotMap, uintptr(unsafe.Pointer(x.t)), 0, mapRead, 0, uintptr(unsafe.Pointer(&m))); failed(hr) {
-		return mfErr("reading a decoded texture", hr)
+		return x.g.failure("reading a decoded texture", hr)
 	}
 	defer ctx.call(slotUnmap, uintptr(unsafe.Pointer(x.t)), 0)
 	// Two planes, as in a buffer of memory: the rows of luma, then half as

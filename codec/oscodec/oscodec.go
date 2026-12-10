@@ -6,11 +6,19 @@
 //
 // The bindings use purego on macOS and syscall on Windows; there is no cgo.
 //
-// The two systems do not have the same codecs. On Windows the decoders and
-// the H.264 encoder are the ones that run in software; HEVC is there only
-// when the HEVC Video Extensions are installed; AAC is decoded in up to six
-// channels; and the AAC encoder's sample rates depend on the version of
-// Windows. What a system lacks is an error that is ErrUnsupported.
+// The two systems do not have the same codecs. On Windows the H.264 encoder
+// is the one that runs in software; HEVC is there only when the HEVC Video
+// Extensions are installed; AAC is decoded in up to six channels; and the AAC
+// encoder's sample rates depend on the version of Windows. What a system
+// lacks is an error that is ErrUnsupported.
+//
+// Video is decoded on the graphics processor where there is one for the
+// stream: VideoToolbox chooses by itself, and on Windows the decoders use
+// the adapter the system lists first, and the processor for what that cannot
+// decode. Two environment variables are read on Windows, for finding out
+// whether a fault is a graphics driver's: GOVIDEO_MF_GPU=0 keeps every
+// decoder of the process in software, and GOVIDEO_MF_ADAPTER=n uses the
+// adapter numbered n, from 0, in place of the first.
 package oscodec
 
 import (
@@ -44,6 +52,11 @@ type VideoConfig struct {
 	// whose tone mapping needs the bits; without it the system reduces every
 	// picture to 8 bits itself.
 	Deep bool
+	// Software asks for a decoder that runs on the processor alone. Without
+	// it a decoder of Windows uses the graphics processor for the streams that
+	// can decode, and the processor for the rest. On macOS the system chooses
+	// and this is not looked at.
+	Software bool
 }
 
 // Restarter is a video decoder that can go on to decode another stream
@@ -67,14 +80,18 @@ type DecoderStats struct {
 	// or not the caller went on: a stream trimmed between keyframes may
 	// fail on pictures before the cut and still export.
 	Failures int64
+	// Graphics counts the pictures decoded on the graphics processor, where
+	// the backend can tell: on Windows. It is how a test knows which decoder
+	// it has run.
+	Graphics int64
 }
 
-var stats struct{ sessions, reused, pictures, failures atomic.Int64 }
+var stats struct{ sessions, reused, pictures, failures, graphics atomic.Int64 }
 
 // VideoDecoderStats returns the counts so far.
 func VideoDecoderStats() DecoderStats {
 	return DecoderStats{Sessions: stats.sessions.Load(), Reused: stats.reused.Load(), Pictures: stats.pictures.Load(),
-		Failures: stats.failures.Load()}
+		Failures: stats.failures.Load(), Graphics: stats.graphics.Load()}
 }
 
 // EncodeConfig describes an H.264 encode.

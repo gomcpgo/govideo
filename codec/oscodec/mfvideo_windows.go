@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"slices"
 	"sync"
 	"time"
 	"unsafe"
@@ -42,14 +43,21 @@ type mfVideoDecoder struct {
 	data    []byte
 
 	used, restarted, failed bool
-	// gpu says that the transform was given the graphics device, and decodes
-	// there if it can (mfd3d_windows.go).
-	gpu bool
+	// dead is the error that ended the transform: one whose output could not
+	// be set is not asked for anything again, because a decoder in that state
+	// has been seen to wait without end when asked for output.
+	dead error
+	// dev is the graphics device the transform was given, and decodes on
+	// where it can; nil for a decoder in software (mfd3d_windows.go).
+	dev *device
 
 	// times maps the time a sample was given under to the presentation time
 	// of its packet: a sample's time is in units of 100 ns, and a packet's
 	// is wanted back to the nanosecond.
 	times map[int64]time.Duration
+
+	// hold is how many pictures may keep a texture of the transform's own.
+	hold int
 
 	mu     sync.Mutex
 	lay    *layout
@@ -57,12 +65,29 @@ type mfVideoDecoder struct {
 	stages []texture // staging textures that hold no picture
 	live   map[*mfPicture]struct{}
 	out    []codec.TimedPicture
+	// held are the pictures that keep a texture of a transform's own, the
+	// oldest first, and streak counts the pictures last released that had
+	// each been read (mfd3d_windows.go).
+	held   []*mfPicture
+	streak int
 }
+
+// The transform is asked for askedSamples textures beyond its needs, and
+// heldPictures pictures at most keep one: fewer than asked for, and fewer
+// than the six that both decoders were measured to spare when asked for
+// none, because a transform that has none left waits without end. A video
+// stream looks at four pictures at a time at most.
+const (
+	askedSamples = 6
+	heldPictures = 4
+)
 
 // NewVideoDecoder returns a Media Foundation decoder for an H.264 or HEVC
 // stream; HEVC needs the HEVC Video Extensions to be installed. It decodes
-// in software. Pictures come back as 8-bit 4:2:0 unless c.Deep asks for 10
-// bits (see VideoConfig).
+// on the graphics processor where the machine has one that decodes the
+// stream, and in software otherwise or when c.Software asks for that; the
+// pictures are the same either way. They come back as 8-bit 4:2:0 unless
+// c.Deep asks for 10 bits (see VideoConfig).
 func NewVideoDecoder(c VideoConfig) (codec.VideoStreamDecoder, error) {
 	if err := Load(); err != nil {
 		return nil, err
@@ -111,9 +136,34 @@ func (d *mfVideoDecoder) start(c VideoConfig) error {
 	return nil
 }
 
-// open makes the transform for the stream of d.cfg.
+// open makes the transform for the stream of d.cfg: one that decodes on the
+// graphics processor if the machine has one for the stream, and else, or if
+// software was asked for, one that decodes in software. The graphics
+// processor refuses what is beyond it when the stream is described to it (a
+// picture of 7680x4320 in H.264, which the software decoder takes), so the
+// second is tried whenever the first could not be opened.
+//
+// Small pictures stay in software: below 640x360 a picture is decoded there
+// in about a millisecond, and the graphics device, which takes a third of a
+// second to make and on some adapters over a second, is not worth making
+// for them.
 func (d *mfVideoDecoder) open() error {
+	const small = 640 * 360
+	if c := d.cfg; !c.Software && (c.Width < 1 || c.Height < 1 || c.Width*c.Height >= small) {
+		err := d.openOn(true)
+		if err == nil || d.dev == nil {
+			return err
+		}
+	}
+	return d.openOn(false)
+}
+
+// openOn makes the transform, with the graphics device if graphics is true
+// and the transform takes it. d.dev says afterwards whether it did, also
+// when the transform could then not be opened.
+func (d *mfVideoDecoder) openOn(graphics bool) error {
 	c := d.cfg
+	d.dead = nil
 	var t *transform
 	var err error
 	subtype := &videoFormatH264
@@ -128,7 +178,11 @@ func (d *mfVideoDecoder) open() error {
 	} else if t, err = newTransform(&clsidH264Decoder); err != nil {
 		return err
 	}
-	d.gpu = t.useGraphics()
+	if graphics {
+		if d.dev = t.useGraphics(); d.dev != nil && t.askSamples(askedSamples) {
+			d.hold = heldPictures
+		}
+	}
 	const mixedInterlace = 7 // MFVideoInterlace_MixedInterlaceOrProgressive
 	attrs := []attr{aGUID(&mtMajorType, &mediaTypeVideo), aGUID(&mtSubtype, subtype), a32(&mtInterlaceMode, mixedInterlace)}
 	if c.Width > 0 && c.Height > 0 && c.Width < 1<<16 && c.Height < 1<<16 {
@@ -280,7 +334,7 @@ func (d *mfVideoDecoder) shut() {
 // cleanStart); otherwise the first Decode opens a new one in its place.
 // Either way the caller has a working decoder.
 func (d *mfVideoDecoder) Restart(c VideoConfig) bool {
-	if d.t == nil || d.failed || c.Codec != d.cfg.Codec || c.Deep != d.cfg.Deep {
+	if d.t == nil || d.failed || c.Codec != d.cfg.Codec || c.Deep != d.cfg.Deep || c.Software != d.cfg.Software {
 		return false
 	}
 	if _, err := streamParameters(c); err != nil {
@@ -295,15 +349,23 @@ func (d *mfVideoDecoder) Restart(c VideoConfig) bool {
 	return true
 }
 
-// mfPicture is a decoded picture: the sample the decoder wrote it to, or the
-// staging texture that a picture decoded on the graphics processor was copied
-// to.
+// mfPicture is a decoded picture: the sample the decoder wrote it to, or for
+// a picture decoded on the graphics processor the transform's sample with
+// its texture, until the picture is copied, and then the staging texture it
+// was copied to.
 type mfPicture struct {
 	d   *mfVideoDecoder
 	lay *layout
-	s   *comObject // nil once released, and for a picture in a texture
+	s   *comObject // nil once released, and for a picture in a staging texture
 	own sample     // the sample, when it is one of the decoder's buffers
 	tex texture    // the staging texture, when the picture is in one
+	// g is the device of a picture decoded on the graphics processor. held
+	// says that s still has the transform's texture, bad why that could not
+	// be copied, and read that the picture has been read.
+	g    *device
+	held bool
+	bad  error
+	read bool
 }
 
 func (p *mfPicture) Release() {
@@ -314,11 +376,20 @@ func (p *mfPicture) Release() {
 
 // release gives the sample back; the decoder's mutex is held.
 func (p *mfPicture) release() {
-	if p.s == nil && p.tex.t == nil {
+	if p.s == nil && p.tex.t == nil && p.bad == nil {
 		return
 	}
 	d := p.d
+	if p.g != nil {
+		if d.streak++; !p.read {
+			d.streak = 0
+		}
+	}
 	switch {
+	case p.held:
+		d.unhold(p)
+		p.s.release()
+	case p.s == nil && p.tex.t == nil:
 	case p.tex.t != nil && d.t != nil && len(d.stages) < 64:
 		d.stages = append(d.stages, p.tex)
 	case p.tex.t != nil:
@@ -330,7 +401,7 @@ func (p *mfPicture) release() {
 	default:
 		p.own.release()
 	}
-	p.s, p.own, p.tex = nil, sample{}, texture{}
+	p.s, p.own, p.tex, p.held, p.bad = nil, sample{}, texture{}, false, nil
 	delete(d.live, p)
 	stats.pictures.Add(-1)
 }
@@ -345,13 +416,69 @@ func (d *mfVideoDecoder) releaseAll() {
 	d.out = d.out[:0]
 }
 
+// keep makes p, which is of the sample s the transform has just given, a
+// picture decoded on the graphics processor. It keeps the transform's texture
+// until it is read, unless pictures are being read one after another: then
+// its copy is queued at once, to be made while the picture before is worked
+// on. No more than d.hold pictures keep a texture: the oldest is copied
+// when another would be one too many.
+func (d *mfVideoDecoder) keep(p *mfPicture) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	p.g = d.dev
+	if d.hold < 1 || d.streak >= 2 {
+		st, err := d.stage(p.g, p.s)
+		if err != nil {
+			return err
+		}
+		// The picture is the copy; the sample goes back to the transform
+		// with its texture.
+		p.s, p.tex = nil, st
+		return nil
+	}
+	for len(d.held) >= d.hold {
+		d.held[0].settle()
+	}
+	p.s.call(slotAddRef)
+	p.held = true
+	d.held = append(d.held, p)
+	return nil
+}
+
+// unhold takes p out of the pictures that keep a texture of the transform's;
+// the decoder's mutex is held.
+func (d *mfVideoDecoder) unhold(p *mfPicture) {
+	if i := slices.Index(d.held, p); i >= 0 {
+		d.held = slices.Delete(d.held, i, i+1)
+	}
+}
+
+// settle queues the copy of a picture that keeps the transform's texture
+// into a staging texture, and gives the transform its sample back; the
+// decoder's mutex is held. A picture that could not be copied says why when
+// it is read.
+func (p *mfPicture) settle() {
+	d := p.d
+	d.unhold(p)
+	p.tex, p.bad = d.stage(p.g, p.s)
+	p.s.release()
+	p.s, p.held = nil, false
+}
+
 // planes calls use with the picture's two planes, from its first row and
 // sample on, and the length of a row in bytes. The planes are valid until use
 // returns.
 func (p *mfPicture) planes(use func(y, c []byte, stride int)) error {
 	p.d.mu.Lock()
-	s, tex := p.s, p.tex
+	if p.held {
+		p.settle()
+	}
+	s, tex, bad := p.s, p.tex, p.bad
+	p.read = true
 	p.d.mu.Unlock()
+	if bad != nil {
+		return bad
+	}
 	if tex.t != nil {
 		return tex.read(p.lay, use)
 	}
@@ -384,27 +511,31 @@ func (p *mfPicture) planes(use func(y, c []byte, stride int)) error {
 // picture reads it with DeepFrame instead.
 func (p *mfPicture) Frame(into *codec.VideoFrame) (*codec.VideoFrame, error) {
 	l := p.lay
-	if l.deep {
-		deep, err := p.deepFrame(nil)
-		if err != nil {
-			return nil, err
-		}
-		f := into.Reuse(deep.Width, deep.Height)
-		f.Matrix, f.FullRange = deep.Matrix, deep.FullRange
-		for i, v := range deep.Y {
-			f.Y[i] = byte(v >> 8)
-		}
-		for i := range deep.Cb {
-			f.Cb[i], f.Cr[i] = byte(deep.Cb[i]>>8), byte(deep.Cr[i]>>8)
-		}
-		return f, nil
-	}
 	w, h := l.w, l.h
 	cw, ch := (w+1)/2, (h+1)/2
 	var f *codec.VideoFrame
 	err := p.planes(func(y, c []byte, stride int) {
 		f = into.Reuse(w, h)
 		f.Matrix, f.FullRange = l.matrix, l.fullRange
+		if l.deep {
+			// The upper byte of each sample of 16 bits. This is every picture
+			// of a 10-bit stream decoded on the graphics processor, which
+			// gives no other format, so it is done without a deep frame
+			// between.
+			for r := range h {
+				from, to := y[r*stride:][:2*w], f.Y[r*w:r*w+w]
+				for x := range to {
+					to[x] = from[2*x+1]
+				}
+			}
+			for r := range ch {
+				from, cb, cr := c[r*stride:][:4*cw], f.Cb[r*cw:r*cw+cw], f.Cr[r*cw:r*cw+cw]
+				for x := range cb {
+					cb[x], cr[x] = from[4*x+1], from[4*x+3]
+				}
+			}
+			return
+		}
 		for r := range h {
 			copy(f.Y[r*w:r*w+w], y[r*stride:])
 		}
@@ -518,20 +649,12 @@ func (d *mfVideoDecoder) collect() error {
 		}
 		hr, err := d.t.output(func(s *comObject) error {
 			p := &mfPicture{d: d, lay: l, s: s}
-			staged := false
-			if d.gpu && d.t.provides {
-				st, ok, err := d.stage(s)
-				if err != nil {
+			switch {
+			case d.dev != nil && d.t.provides && isTexture(s):
+				if err := d.keep(p); err != nil {
 					return err
 				}
-				if staged = ok; ok {
-					// The picture is the copy; the sample goes back to the
-					// decoder with its texture when this returns.
-					p.s, p.tex = nil, st
-				}
-			}
-			switch {
-			case staged:
+				stats.graphics.Add(1)
 			case d.t.provides:
 				s.call(slotAddRef)
 			default:
@@ -559,8 +682,11 @@ func (d *mfVideoDecoder) collect() error {
 			return nil
 		case hr == hrStreamChange:
 			if err := d.negotiate(); err != nil {
+				d.dead = err
 				return err
 			}
+		case failed(hr) && d.dev != nil:
+			return d.dev.failure("decoding a video frame", hr)
 		case failed(hr):
 			return mfErr("decoding a video frame", hr)
 		}
@@ -588,6 +714,9 @@ func (d *mfVideoDecoder) Decode(p []byte, pts time.Duration) ([]codec.TimedPictu
 	}
 	if len(p) == 0 {
 		return nil, nil
+	}
+	if d.dead != nil {
+		return d.fail(d.dead)
 	}
 	if d.restarted && d.used {
 		if cleanStart(d.cfg.Codec, d.lenSize, p) {
@@ -647,6 +776,9 @@ func (d *mfVideoDecoder) Decode(p []byte, pts time.Duration) ([]codec.TimedPictu
 func (d *mfVideoDecoder) Flush() ([]codec.TimedPicture, error) {
 	if d.t == nil {
 		return nil, nil
+	}
+	if d.dead != nil {
+		return d.take(), d.dead
 	}
 	d.t.message(msgEndOfStream)
 	if hr := d.t.message(msgDrain); failed(hr) {
