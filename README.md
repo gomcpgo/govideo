@@ -16,7 +16,7 @@ GOEXPERIMENT=simd go build ./...
 
 Scaling is then about three times as fast, a dissolve, a fade or a colour conversion five to seven times, and tone mapping and the conversion of sound to another sample rate two and a half times. An export of a high dynamic range clip, or of one that is not BT.709 limited range, takes a third to two fifths less time, and one of a clip that is only reduced a tenth less (measured on an Apple M1 Pro). The pictures and the sound are the same, byte for byte, as the default build's. `govideo.BuildInfo().SIMD` reports whether the vector code is in use.
 
-In either build, scaling and tone mapping share the rows of a picture among the processors (`GOMAXPROCS`), and the picture is the same bytes however many there are.
+In either build, scaling, tone mapping and the turning of a rotated clip's pictures share the rows of a picture among the processors (`GOMAXPROCS`), and the picture is the same bytes however many there are.
 
 > **Status: phase 1 in progress.** On **macOS** and **Windows**, H.264, HEVC and AAC are decoded through the system codecs (VideoToolbox and AudioToolbox; Media Foundation), and the widely playable **H.264 + AAC** export works. The Windows backend is new: it uses the software codecs only (no hardware decoding or encoding yet) and has run on x64 only. Linux has no system codecs, so there only Motion JPEG, LPCM, MP3 and FLAC input work for now, with FLAC as an audio output. The native VP8/VP9/AV1/Opus codecs are not written yet. See [Roadmap](#roadmap).
 
