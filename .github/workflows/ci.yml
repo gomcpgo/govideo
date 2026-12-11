@@ -1,48 +1,44 @@
 name: ci
+# What a pull request waits for: one job for each thing that only that job
+# tests, so that the checks are done in about five minutes. Every platform
+# three ways is full.yml, which runs after a merge; and
+# `go run ./internal/fulltest` runs a platform's share of that on the
+# machine the work is done on, before the pull request is merged.
 on:
-  push:
   pull_request:
+
+# A push to a pull request stops the run of the push before it.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel, windows-latest, ubuntu-latest, ubuntu-24.04-arm]
-        variant: [default, simd, purego]
-    runs-on: ${{ matrix.os }}
-    env:
-      GOEXPERIMENT: ${{ matrix.variant == 'simd' && 'simd' || '' }}
-      GOFLAGS: ${{ matrix.variant == 'purego' && '-tags=purego' || '' }}
-      # A test that cannot run for want of the oracle fails rather than
-      # skips, so it cannot stop running unnoticed: every runner's ffmpeg
-      # has the encoders the fixtures need.
-      GOVIDEO_ORACLE_STRICT: '1'
-      # The simd variant must test the vector kernels: on a processor that
-      # lacks what they need they fall back to the scalar code, and the
-      # tests that compare the two would pass without running them.
-      GOVIDEO_REQUIRE_VECTOR: ${{ matrix.variant == 'simd' && '1' || '' }}
+        include:
+          # The code written in Go, which is most of the module; gofmt.
+          - { os: ubuntu-latest, variant: default }
+          # The vector kernels: AVX2, then NEON.
+          - { os: ubuntu-latest, variant: simd }
+          - { os: ubuntu-24.04-arm, variant: simd }
+          # The system codecs: VideoToolbox, AudioToolbox and ImageIO, then
+          # Media Foundation and the Windows Imaging Component.
+          - { os: macos-latest, variant: default }
+          - { os: windows-latest, variant: default }
+    name: test (${{ matrix.os }}, ${{ matrix.variant }})
+    uses: ./.github/workflows/test.yml
+    with:
+      os: ${{ matrix.os }}
+      variant: ${{ matrix.variant }}
+
+  # The one check the main branch requires: the list of jobs above can then
+  # change without the branch's settings changing with it.
+  ci:
+    name: ci
+    if: always()
+    needs: test
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.27'
-      # ffmpeg/ffprobe are black-box test oracles only (SPEC §11).
-      - name: Install ffmpeg (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: Install ffmpeg (macOS)
-        if: runner.os == 'macOS'
-        run: brew install ffmpeg
-      - name: Install ffmpeg (Windows)
-        if: runner.os == 'Windows'
-        # The full build: Chocolatey's plain ffmpeg package has no libsvtav1,
-        # which the AV1 fixtures need.
-        run: choco install ffmpeg-full -y
-      - name: gofmt
-        if: runner.os == 'Linux'
-        run: test -z "$(gofmt -l .)"
-      - run: go vet ./...
-      # go test, plus a list of the tests that skipped and why, in the log
-      # and in the job summary.
-      - run: go run ./internal/testreport ./...
+      - run: test "${{ needs.test.result }}" = success

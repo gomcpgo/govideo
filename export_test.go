@@ -9,7 +9,6 @@ import (
 	"image/png"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -43,7 +42,7 @@ func writePNG(t *testing.T, path string, w, h int, c color.Color) {
 // samples at 48 kHz, decoded by the ffmpeg oracle.
 func decodeAudio(t *testing.T, path, stream string) []float64 {
 	t.Helper()
-	out, err := exec.Command("ffmpeg", "-v", "error", "-i", path, "-map", stream, "-f", "s16le", "-ac", "1", "-ar", "48000", "-").Output()
+	out, _, err := oracle.Run("ffmpeg", "-v", "error", "-i", path, "-map", stream, "-f", "s16le", "-ac", "1", "-ar", "48000", "-")
 	if err != nil {
 		t.Fatalf("ffmpeg decode audio: %v", err)
 	}
@@ -69,8 +68,8 @@ func rms(s []float64, fromSec, toSec float64) float64 {
 // pixel returns the RGB value at (x, y) of the frame shown at time sec.
 func pixel(t *testing.T, path string, sec float64, w, h, x, y int) (r, g, b int) {
 	t.Helper()
-	out, err := exec.Command("ffmpeg", "-v", "error", "-ss", time.Duration(sec*1e9).String(), "-i", path,
-		"-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-").Output()
+	out, _, err := oracle.Run("ffmpeg", "-v", "error", "-ss", time.Duration(sec*1e9).String(), "-i", path,
+		"-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-")
 	if err != nil || len(out) < w*h*3 {
 		t.Fatalf("ffmpeg decode frame at %.2fs: %v (%d bytes)", sec, err, len(out))
 	}
