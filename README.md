@@ -16,7 +16,7 @@ GOEXPERIMENT=simd go build ./...
 
 Scaling is then about three times as fast, a dissolve, a fade or a colour conversion five to seven times, and tone mapping and the conversion of sound to another sample rate two and a half times. An export of a high dynamic range clip, or of one that is not BT.709 limited range, takes a third to two fifths less time, and one of a clip that is only reduced a tenth less (measured on an Apple M1 Pro). The pictures and the sound are the same, byte for byte, as the default build's. `govideo.BuildInfo().SIMD` reports whether the vector code is in use.
 
-In either build, scaling and tone mapping share the rows of a picture among the processors (`GOMAXPROCS`), and the picture is the same bytes however many there are.
+In either build, scaling, tone mapping and the turning of a rotated clip's pictures share the rows of a picture among the processors (`GOMAXPROCS`), and the picture is the same bytes however many there are.
 
 > **Status: phase 1 in progress.** On **macOS** and **Windows**, H.264, HEVC and AAC are decoded through the system codecs (VideoToolbox and AudioToolbox; Media Foundation), and the widely playable **H.264 + AAC** export works. The Windows backend is new: it decodes video on the graphics processor where there is one (and in software otherwise), encodes with the software encoder only, and has run on x64 only. Linux has no system codecs, so there only Motion JPEG, LPCM, MP3 and FLAC input work for now, with FLAC as an audio output. The native VP8/VP9/AV1/Opus codecs are not written yet. See [Roadmap](#roadmap).
 
@@ -159,7 +159,15 @@ go run ./internal/testreport ./...
 
 It takes the arguments of `go test`. With `GOVIDEO_ORACLE_STRICT=1` a test that would skip for want of ffmpeg fails instead; CI sets it on every runner.
 
-CI runs the suite three ways on each platform: as above, with `GOEXPERIMENT=simd` (the vector kernels, which are held to the scalar ones bit for bit), and with `-tags purego`.
+The suite has three builds to pass: the one above, the one with `GOEXPERIMENT=simd` (the vector kernels, which are held to the scalar ones bit for bit), and that one with `-tags purego` (which puts the scalar kernels back). This runs all three on the machine at hand, with gofmt and `go vet`, the oracle strict, and a line for each step at the end:
+
+```
+go run ./internal/fulltest
+```
+
+Run it before merging: a pull request's checks on GitHub are five jobs, each of which tests something no other does (the Go code on Linux, the AVX2 and the NEON kernels, the macOS and the Windows system codecs), so that they are done in minutes. Every platform three ways runs after a merge into `main`, when a pull request changes the workflows, and by hand (`gh workflow run full.yml --ref <branch>`).
+
+A run of ffmpeg or ffprobe that has not ended after a fifth of `go test`'s `-timeout` (two minutes of the usual ten) is killed and made once more.
 
 Test media is generated at test time and never committed, apart from two WebP stills of a few hundred bytes written out in `webp_test.go`.
 
@@ -168,6 +176,8 @@ To check your own footage, point the suite at a folder of media files. Each file
 ```
 GOVIDEO_TEST_MEDIA=/path/to/videos go test . -run TestRealMedia -v
 ```
+
+With the variable set, `fulltest` runs this once as its last step.
 
 `TestMeasureH264` (see its comment) encodes the same folder with a range of encoder settings and writes size, PSNR, SSIM and VMAF for each to a CSV file. It is how the encoder defaults were chosen.
 

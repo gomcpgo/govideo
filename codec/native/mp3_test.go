@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -254,8 +253,8 @@ func TestMP3Files(t *testing.T) {
 			r.frames++
 			got = append(got, fr.Samples...)
 		}
-		raw, err := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", path,
-			"-map", "0:a:0", "-c:a", "pcm_f32le", "-f", "f32le", "-").Output()
+		raw, _, err := oracle.Run("ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", path,
+			"-map", "0:a:0", "-c:a", "pcm_f32le", "-f", "f32le", "-")
 		if err != nil {
 			r.note, r.skipped = "ffmpeg cannot decode it", true
 			return r
