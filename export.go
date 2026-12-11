@@ -537,11 +537,6 @@ func (t *Timeline) Export(ctx context.Context, path string, o ExportOptions) err
 	if len(t.items) == 0 {
 		return errors.New("govideo: the timeline has no clips, images or generated segments")
 	}
-	for _, c := range t.captions {
-		if c.opts.Mode == Burn {
-			return fmt.Errorf("govideo: burned-in captions: %w", ErrNotImplemented)
-		}
-	}
 	cv := t.canvas
 	if profile == ProfileCompatible && (cv.Width%2 != 0 || cv.Height%2 != 0) {
 		return fmt.Errorf("govideo: H.264 needs an even canvas size, not %dx%d", cv.Width, cv.Height)
@@ -619,7 +614,11 @@ func (t *Timeline) Export(ctx context.Context, path string, o ExportOptions) err
 		samples []caption.Sample
 	}
 	var subs []subTrack
+	var burn []burnItem
 	for i, c := range t.captions {
+		if c.opts.Mode != Soft && c.opts.Mode != Burn {
+			return fmt.Errorf("govideo: %s: unknown caption mode %d", c.path, c.opts.Mode)
+		}
 		f, err := os.Open(c.path)
 		if err != nil {
 			return err
@@ -636,9 +635,14 @@ func (t *Timeline) Export(ctx context.Context, path string, o ExportOptions) err
 				kept = append(kept, q)
 			}
 		}
-		tr := mux.AddTrack(isobmff.TrackConfig{Handler: "sbtl", Timescale: 1000, Entry: isobmff.Tx3gEntry(),
-			Width: cv.Width, Height: cv.Height, Language: c.opts.Language, AllSync: true, AltGroup: 2, Disabled: i > 0})
-		subs = append(subs, subTrack{tr, caption.Tx3gSamples(kept, total)})
+		if c.opts.Mode == Burn {
+			// Drawn into the picture: no track.
+			burn = append(burn, burnItem{c.path, kept, c.opts.Style})
+		} else {
+			tr := mux.AddTrack(isobmff.TrackConfig{Handler: "sbtl", Timescale: 1000, Entry: isobmff.Tx3gEntry(),
+				Width: cv.Width, Height: cv.Height, Language: c.opts.Language, AllSync: true, AltGroup: 2, Disabled: len(subs) > 0})
+			subs = append(subs, subTrack{tr, caption.Tx3gSamples(kept, total)})
+		}
 		if c.opts.Sidecar {
 			side := strings.TrimSuffix(path, filepath.Ext(path))
 			if i > 0 {
@@ -656,6 +660,12 @@ func (t *Timeline) Export(ctx context.Context, path string, o ExportOptions) err
 				return err
 			}
 		}
+	}
+
+	// What is laid over the picture: images, and captions drawn into it.
+	over, err := newLayers(t, cv, burn, frameAtTime, totalFrames)
+	if err != nil {
+		return err
 	}
 
 	// Render. At any output frame one segment is on, or two that a
@@ -698,7 +708,8 @@ func (t *Timeline) Export(ctx context.Context, path string, o ExportOptions) err
 			return err
 		}
 		var pic *codec.VideoFrame
-		if in == nil && out.opacity(n) >= 1 {
+		plain := in == nil && out.opacity(n) >= 1
+		if plain {
 			if key := [2]int64{int64(cur) + 1, id}; key != lastKey {
 				pic, lastKey = src, key
 			}
@@ -715,6 +726,18 @@ func (t *Timeline) Export(ctx context.Context, path string, o ExportOptions) err
 				pic = mixed
 			}
 			lastKey = [2]int64{} // a mix is never repeated
+		}
+		if over != nil {
+			// A segment's own picture is kept by the segment and is copied
+			// before anything is laid over it; a faded or mixed one is the
+			// loop's own and is drawn on as it stands.
+			base := src
+			if !plain {
+				base = pic
+			}
+			if pic, err = over.frame(frame, base, pic != nil, !plain); err != nil {
+				return err
+			}
 		}
 		if err := vsink.write(pic); err != nil {
 			return err
