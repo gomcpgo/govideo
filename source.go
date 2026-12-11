@@ -846,6 +846,12 @@ type vframe struct {
 	twin  *vframe
 }
 
+// softwareDecoding is a test hook, false outside tests: it has the video
+// decoders opened in software where the system would use the graphics
+// processor (oscodec.VideoConfig.Software), so that a test can hold one
+// decoder to the other.
+var softwareDecoding bool
+
 // videoStream selects, for a rising sequence of times, the source frame to
 // show. Intra-only codecs are decoded lazily, only when a frame is selected.
 // Inter-frame codecs are decoded in full, in decode order, and the pictures
@@ -1053,7 +1059,7 @@ func openVideo(ctx context.Context, m *media, s *videoprobe.Stream, start, slack
 	// The matrix comes from the stream's own signalling; the system decoder
 	// does not always pass it on with the pictures.
 	matrix := map[string]int{"bt709": 1, "bt470bg": 5, "smpte170m": 6, "smpte240m": 7, "bt2020nc": 9, "bt2020c": 10}[s.Video.ColorMatrix]
-	v.cfg = oscodec.VideoConfig{Codec: string(ci.ID), Width: w, Height: h, Record: m.config(s, box), Matrix: matrix}
+	v.cfg = oscodec.VideoConfig{Codec: string(ci.ID), Width: w, Height: h, Record: m.config(s, box), Matrix: matrix, Software: softwareDecoding}
 	if hdr := hdrSignal(s.Video); hdr.Transfer != 0 {
 		// The decoder is asked for its 10 bits. The change of primaries
 		// and the upper half of the PQ curve spread the steps of the
