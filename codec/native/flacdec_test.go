@@ -1157,7 +1157,7 @@ func TestFLACFiles(t *testing.T) {
 		}
 		// ffmpeg, where it is installed and decodes the file at all: it
 		// gives up on some that are not valid.
-		raw, err := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", path, "-map", "0:a:0", "-c:a", "pcm_s32le", "-f", "s32le", "-").Output()
+		raw, _, err := oracle.Run("ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", path, "-map", "0:a:0", "-c:a", "pcm_s32le", "-f", "s32le", "-")
 		if _, missing := exec.LookPath("ffmpeg"); missing != nil {
 			continue
 		}
