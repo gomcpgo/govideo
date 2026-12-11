@@ -107,64 +107,6 @@ func flipH(f *codec.VideoFrame) *codec.VideoFrame {
 	return f
 }
 
-// Rotate returns the frame rotated clockwise by 0, 90, 180 or 270 degrees
-// (negative values and multiples of 360 are normalised). Other angles, and
-// 0, return f unchanged.
-func Rotate(f *codec.VideoFrame, degrees int) *codec.VideoFrame {
-	return RotateInto(nil, f, degrees)
-}
-
-// RotateInto is Rotate writing the result to the planes of into when they
-// are large enough (see codec.VideoFrame.Reuse), so that rotating picture
-// after picture does not allocate; into may be nil but not f. When the
-// angle is no quarter, half or three-quarter turn, f itself is returned and
-// into is left alone.
-func RotateInto(into, f *codec.VideoFrame, degrees int) *codec.VideoFrame {
-	d := ((degrees % 360) + 360) % 360
-	if f == nil || (d != 90 && d != 180 && d != 270) {
-		return f
-	}
-	w, h := f.Width, f.Height
-	if d != 180 {
-		w, h = h, w
-	}
-	out := into.Reuse(w, h)
-	out.Matrix, out.FullRange = f.Matrix, f.FullRange
-	scw, sch := f.ChromaSize()
-	rotatePlane(out.Y, out.YStride, f.Y, f.YStride, f.Width, f.Height, d)
-	rotatePlane(out.Cb, out.CStride, f.Cb, f.CStride, scw, sch, d)
-	rotatePlane(out.Cr, out.CStride, f.Cr, f.CStride, scw, sch, d)
-	return out
-}
-
-// rotatePlane rotates a w×h source plane clockwise by d into dst.
-func rotatePlane(dst []byte, dstride int, src []byte, sstride, w, h, d int) {
-	switch d {
-	case 90: // dst(x,y) = src(y, h-1-x); dst is h×w
-		for y := 0; y < w; y++ {
-			row := dst[y*dstride : y*dstride+h]
-			for x := range row {
-				row[x] = src[(h-1-x)*sstride+y]
-			}
-		}
-	case 180:
-		for y := 0; y < h; y++ {
-			row := dst[y*dstride : y*dstride+w]
-			s := src[(h-1-y)*sstride : (h-1-y)*sstride+w]
-			for x := range row {
-				row[x] = s[w-1-x]
-			}
-		}
-	case 270: // dst(x,y) = src(w-1-y, x); dst is h×w
-		for y := 0; y < w; y++ {
-			row := dst[y*dstride : y*dstride+h]
-			for x := range row {
-				row[x] = src[x*sstride+(w-1-y)]
-			}
-		}
-	}
-}
-
 // OrientFrame applies an EXIF orientation (1..8) to a frame, as Orient does
 // to an image: for pictures that are converted by something other than
 // FromImage, such as lossy WebP (FromVideoYCbCr). Orientation 1 and unknown

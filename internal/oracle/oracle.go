@@ -7,14 +7,19 @@ package oracle
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // StrictEnv names the environment variable that, set to anything but "" or
@@ -53,6 +58,71 @@ func Require(t testing.TB) {
 	}
 }
 
+// Run runs ffmpeg or ffprobe (name) with the arguments as they are given
+// and returns what it wrote to standard output and to standard error. Every
+// run of the oracle goes through here, in this package and in the tests that
+// call the binaries themselves.
+//
+// A run that has not ended in time (limit) is killed and made once more.
+// ffmpeg has been seen to wait without end on a CI runner, encoding six
+// frames with libx265, and the test then sat until go test stopped the whole
+// package ten minutes later. A second run that does not end either is an
+// error, as is anything else that goes wrong, at once.
+func Run(name string, args ...string) (stdout, stderr []byte, err error) {
+	return runWithin(limit(), name, args)
+}
+
+// runWithin is Run with the time a run may take given (0: any).
+func runWithin(d time.Duration, name string, args []string) (stdout, stderr []byte, err error) {
+	stdout, stderr, err = run(d, name, args)
+	if errors.Is(err, errStuck) {
+		fmt.Fprintf(os.Stderr, "oracle: %s %s: %v; running it again\n", name, strings.Join(args, " "), err)
+		stdout, stderr, err = run(d, name, args)
+	}
+	return stdout, stderr, err
+}
+
+// errStuck is the error of a run that was killed for taking too long.
+var errStuck = errors.New("did not end")
+
+// limit is how long one run of the oracle may take: a fifth of the time go
+// test allows the test binary (-timeout), which is two minutes of the usual
+// ten. The suite's own calls take seconds. Those of the tests over real
+// files can take minutes, and those tests are run with a longer -timeout,
+// so they get longer calls without a setting of their own. Zero is no limit
+// (-timeout 0).
+func limit() time.Duration {
+	whole := 10 * time.Minute
+	if f := flag.Lookup("test.timeout"); f != nil {
+		if g, ok := f.Value.(flag.Getter); ok {
+			if d, ok := g.Get().(time.Duration); ok {
+				whole = d
+			}
+		}
+	}
+	return whole / 5
+}
+
+// run is one run of Run.
+func run(d time.Duration, name string, args []string) (stdout, stderr []byte, err error) {
+	ctx := context.Background()
+	if d > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, d)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	// Killed, it may leave a child holding its pipes open.
+	cmd.WaitDelay = 5 * time.Second
+	var out, log bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &log
+	err = cmd.Run()
+	if ctx.Err() != nil {
+		return nil, log.Bytes(), fmt.Errorf("%w in %v", errStuck, d)
+	}
+	return out.Bytes(), log.Bytes(), err
+}
+
 // FFmpeg runs ffmpeg with the given arguments, failing the test on error.
 func FFmpeg(t testing.TB, args ...string) {
 	t.Helper()
@@ -63,11 +133,9 @@ func FFmpeg(t testing.TB, args ...string) {
 
 // TryFFmpeg runs ffmpeg and returns its error (with stderr) if it fails.
 func TryFFmpeg(args ...string) error {
-	cmd := exec.Command("ffmpeg", append([]string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y"}, args...)...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return &runError{err, stderr.String()}
+	_, stderr, err := Run("ffmpeg", append([]string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y"}, args...)...)
+	if err != nil {
+		return &runError{err, string(stderr)}
 	}
 	return nil
 }
@@ -77,13 +145,11 @@ func TryFFmpeg(args ...string) error {
 // ssim, libvmaf) report there.
 func FFmpegLog(t testing.TB, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("ffmpeg", append([]string{"-hide_banner", "-loglevel", "info", "-nostats", "-nostdin"}, args...)...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("ffmpeg %s: %v: %s", strings.Join(args, " "), err, stderr.String())
+	_, stderr, err := Run("ffmpeg", append([]string{"-hide_banner", "-loglevel", "info", "-nostats", "-nostdin"}, args...)...)
+	if err != nil {
+		t.Fatalf("ffmpeg %s: %v: %s", strings.Join(args, " "), err, stderr)
 	}
-	return stderr.String()
+	return string(stderr)
 }
 
 type runError struct {
@@ -154,9 +220,9 @@ type Result struct {
 func FFprobe(t testing.TB, path string, extra ...string) *Result {
 	t.Helper()
 	args := append([]string{"-v", "error", "-show_format", "-show_streams", "-of", "json"}, extra...)
-	out, err := exec.Command("ffprobe", append(args, path)...).Output()
+	out, stderr, err := Run("ffprobe", append(args, path)...)
 	if err != nil {
-		t.Fatalf("ffprobe %s: %v", path, err)
+		t.Fatalf("ffprobe %s: %v: %s", path, err, stderr)
 	}
 	var r Result
 	if err := json.Unmarshal(out, &r); err != nil {
@@ -200,7 +266,7 @@ func Ratio(s string) float64 {
 // are in fuller builds only (zscale needs zimg), and a test that compares
 // with one skips where it is missing.
 func HasFilter(name string) bool {
-	out, err := exec.Command("ffmpeg", "-hide_banner", "-filters").Output()
+	out, _, err := Run("ffmpeg", "-hide_banner", "-filters")
 	if err != nil {
 		return false
 	}
@@ -216,12 +282,9 @@ func HasFilter(name string) bool {
 // failing the test on error. It is used to decode media to raw samples.
 func FFmpegOutput(t testing.TB, args ...string) []byte {
 	t.Helper()
-	cmd := exec.Command("ffmpeg", append([]string{"-hide_banner", "-loglevel", "error", "-nostdin"}, args...)...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, stderr, err := Run("ffmpeg", append([]string{"-hide_banner", "-loglevel", "error", "-nostdin"}, args...)...)
 	if err != nil {
-		t.Fatalf("ffmpeg %s: %v: %s", strings.Join(args, " "), err, stderr.String())
+		t.Fatalf("ffmpeg %s: %v: %s", strings.Join(args, " "), err, stderr)
 	}
 	return out
 }
