@@ -18,7 +18,12 @@
 //
 // and last, where GOVIDEO_TEST_MEDIA names a folder of real files, the
 // corpus (TestRealMedia), once. The suite is run through testreport, so each
-// run lists the tests that skipped. The oracle is strict
+// run lists the tests that skipped, and with -count=1, so every test runs
+// and none is passed from go test's cache: the system codecs, a driver or
+// ffmpeg may have changed since. (It is faster as well. To keep a result, go
+// test looks again at every file the tests looked at, and on a Windows
+// machine that took two to seven minutes for each build, where the tests
+// themselves take two.) The oracle is strict
 // (GOVIDEO_ORACLE_STRICT): a test that cannot run for want of ffmpeg or of
 // one of its encoders fails. With -lenient it skips. -only picks builds
 // ("-only default,simd").
@@ -76,12 +81,12 @@ func plan(only []string, lenient bool, media string) []step {
 		}
 		steps = append(steps,
 			step{name: b + ": vet", args: []string{"go", "vet", "./..."}, env: env},
-			step{name: b + ": tests", args: []string{"go", "run", "./internal/testreport", "./..."}, env: env})
+			step{name: b + ": tests", args: []string{"go", "run", "./internal/testreport", "-count=1", "./..."}, env: env})
 	}
 	if media != "" {
 		steps = append(steps, step{
 			name: "corpus",
-			args: []string{"go", "run", "./internal/testreport", ".", "-run", "TestRealMedia", "-timeout", "30m"},
+			args: []string{"go", "run", "./internal/testreport", "-count=1", "-run", "TestRealMedia", "-timeout", "30m", "."},
 			env:  []string{"GOEXPERIMENT=", "GOFLAGS=", "GOVIDEO_TEST_MEDIA=" + media, strict},
 		})
 	}

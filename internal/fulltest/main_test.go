@@ -41,6 +41,13 @@ func TestPlan(t *testing.T) {
 		}
 	}
 
+	// Nothing is passed from go test's cache.
+	for _, s := range all {
+		if strings.HasSuffix(s.name, ": tests") && !slices.Contains(s.args, "-count=1") {
+			t.Errorf("%s: %q may be answered from the cache", s.name, s.args)
+		}
+	}
+
 	some := plan([]string{"simd"}, true, "/media")
 	if got, want := names(some), "gofmt, simd: vet, simd: tests, corpus"; got != want {
 		t.Errorf("steps %q, want %q", got, want)
@@ -49,7 +56,7 @@ func TestPlan(t *testing.T) {
 		t.Errorf("lenient: environment %q leaves the oracle strict", env)
 	}
 	corpus := some[3]
-	if !slices.Contains(corpus.env, "GOVIDEO_TEST_MEDIA=/media") || !slices.Contains(corpus.args, "TestRealMedia") {
+	if !slices.Contains(corpus.env, "GOVIDEO_TEST_MEDIA=/media") || !slices.Contains(corpus.args, "TestRealMedia") || !slices.Contains(corpus.args, "-count=1") {
 		t.Errorf("corpus: %q with %q", corpus.args, corpus.env)
 	}
 }
