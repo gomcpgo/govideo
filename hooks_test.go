@@ -14,3 +14,11 @@ func HookH264(tune func(*oscodec.EncodeConfig), tap func(*codec.VideoFrame)) (re
 
 // RetryOnVM is retryOnVM, for the tests outside the package.
 var RetryOnVM = retryOnVM
+
+// HookSoftwareDecoding makes the clips opened from now on decode on the
+// processor alone (see softwareDecoding) and returns a function that puts
+// that back. Tests using it must not run in parallel.
+func HookSoftwareDecoding() (restore func()) {
+	softwareDecoding = true
+	return func() { softwareDecoding = false }
+}

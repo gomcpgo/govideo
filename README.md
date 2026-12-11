@@ -18,7 +18,7 @@ Scaling is then about three times as fast, a dissolve, a fade or a colour conver
 
 In either build, scaling, tone mapping and the turning of a rotated clip's pictures share the rows of a picture among the processors (`GOMAXPROCS`), and the picture is the same bytes however many there are.
 
-> **Status: phase 1 in progress.** On **macOS** and **Windows**, H.264, HEVC and AAC are decoded through the system codecs (VideoToolbox and AudioToolbox; Media Foundation), and the widely playable **H.264 + AAC** export works. The Windows backend is new: it uses the software codecs only (no hardware decoding or encoding yet) and has run on x64 only. Linux has no system codecs, so there only Motion JPEG, LPCM, MP3 and FLAC input work for now, with FLAC as an audio output. The native VP8/VP9/AV1/Opus codecs are not written yet. See [Roadmap](#roadmap).
+> **Status: phase 1 in progress.** On **macOS** and **Windows**, H.264, HEVC and AAC are decoded through the system codecs (VideoToolbox and AudioToolbox; Media Foundation), and the widely playable **H.264 + AAC** export works. The Windows backend is new: it decodes video on the graphics processor where there is one (and in software otherwise), encodes with the software encoder only, and has run on x64 only. Linux has no system codecs, so there only Motion JPEG, LPCM, MP3 and FLAC input work for now, with FLAC as an audio output. The native VP8/VP9/AV1/Opus codecs are not written yet. See [Roadmap](#roadmap).
 
 ## Inspecting media: `videoprobe`
 
@@ -144,7 +144,7 @@ No FFmpeg/libav code is used. FFmpeg and ffprobe binaries are run only by the te
 | Phase | Adds |
 |---|---|
 | 0 (done) | Containers, `videoprobe`, timeline, scaling, stills, LPCM audio mixing, soft captions, codec registry, test oracle |
-| 1 (in progress) | Done: macOS and Windows system codecs (H.264, HEVC decode, AAC), H.264 + AAC export, generated segments, AVI input, deinterlacing of H.264, fades, crossfades, pan and zoom on stills, single frames (`Frame`), MP3 in `videoprobe`, audio-only export (`ExportAudio`), a native FLAC encoder, native MP3 and FLAC decoders, HDR to SDR tone mapping, images laid over the video, burned-in captions, HEIC stills, vector code for scaling, blending, colour conversion, tone mapping and audio resampling. To do: hardware codecs on Windows, native Opus/VP8/VP9 decoders |
+| 1 (in progress) | Done: macOS and Windows system codecs (H.264, HEVC decode, AAC), H.264 + AAC export, generated segments, AVI input, deinterlacing of H.264, fades, crossfades, pan and zoom on stills, single frames (`Frame`), MP3 in `videoprobe`, audio-only export (`ExportAudio`), a native FLAC encoder, native MP3 and FLAC decoders, HDR to SDR tone mapping, images laid over the video, burned-in captions, HEIC stills, vector code for scaling, blending, colour conversion, tone mapping and audio resampling. To do: hardware encoders on Windows, native Opus/VP8/VP9 decoders |
 | 2 | Native AV1 decoder and encoder, Opus encoder, AV1 + Opus export, Linux end to end |
 | 3 | MPEG-TS, interlaced sources in other codecs, AC-3, ProRes via macOS, and other archive formats |
 | 4 | SIMD and encoder efficiency |
@@ -164,6 +164,8 @@ go run ./internal/testreport ./...
 ```
 
 It takes the arguments of `go test`. With `GOVIDEO_ORACLE_STRICT=1` a test that would skip for want of ffmpeg fails instead; CI sets it on every runner.
+
+Some fixtures are made by an encoder that only some machines have: VideoToolbox's on macOS, and on Windows NVIDIA's (`h264_nvenc`, `hevc_nvenc`), Intel's (`h264_qsv`, `hevc_qsv`) and Media Foundation's own (`h264_mf`). They are skipped where ffmpeg cannot make them, also with `GOVIDEO_ORACLE_STRICT=1`. The NVIDIA encoders of ffmpeg 9.1 need NVIDIA driver 610.00 or later; with an older driver their fixtures are skipped, and the reason given is ffmpeg's message.
 
 The suite has three builds to pass: the one above, the one with `GOEXPERIMENT=simd` (the vector kernels, which are held to the scalar ones bit for bit), and that one with `-tags purego` (which puts the scalar kernels back). This runs all three on the machine at hand, with gofmt and `go vet`, the oracle strict, and a line for each step at the end:
 

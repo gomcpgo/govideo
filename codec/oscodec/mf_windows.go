@@ -179,7 +179,7 @@ type comObject struct {
 //
 //go:uintptrescapes
 func (o *comObject) call(slot int, args ...uintptr) uint32 {
-	var a [8]uintptr
+	var a [10]uintptr
 	a[0] = uintptr(unsafe.Pointer(o))
 	n := 1 + copy(a[1:], args)
 	r, _, _ := syscall.SyscallN(o.methods[slot], a[:n]...)
