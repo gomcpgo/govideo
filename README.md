@@ -143,7 +143,7 @@ No FFmpeg/libav code is used. FFmpeg and ffprobe binaries are run only by the te
 | Phase | Adds |
 |---|---|
 | 0 (done) | Containers, `videoprobe`, timeline, scaling, stills, LPCM audio mixing, soft captions, codec registry, test oracle |
-| 1 (in progress) | Done: macOS and Windows system codecs (H.264, HEVC decode, AAC), H.264 + AAC export, generated segments, AVI input, deinterlacing of H.264, fades, crossfades, pan and zoom on stills, single frames (`Frame`), MP3 in `videoprobe`, audio-only export (`ExportAudio`), a native FLAC encoder, native MP3 and FLAC decoders, HDR to SDR tone mapping, images laid over the video, burned-in captions, vector code for scaling, blending, colour conversion, tone mapping and audio resampling. To do: hardware codecs on Windows, native Opus/VP8/VP9 decoders, burned-in captions |
+| 1 (in progress) | Done: macOS and Windows system codecs (H.264, HEVC decode, AAC), H.264 + AAC export, generated segments, AVI input, deinterlacing of H.264, fades, crossfades, pan and zoom on stills, single frames (`Frame`), MP3 in `videoprobe`, audio-only export (`ExportAudio`), a native FLAC encoder, native MP3 and FLAC decoders, HDR to SDR tone mapping, images laid over the video, burned-in captions, vector code for scaling, blending, colour conversion, tone mapping and audio resampling. To do: hardware codecs on Windows, native Opus/VP8/VP9 decoders |
 | 2 | Native AV1 decoder and encoder, Opus encoder, AV1 + Opus export, Linux end to end |
 | 3 | MPEG-TS, interlaced sources in other codecs, AC-3, ProRes via macOS, and other archive formats |
 | 4 | SIMD and encoder efficiency |
