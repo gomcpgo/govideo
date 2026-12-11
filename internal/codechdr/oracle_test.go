@@ -300,6 +300,10 @@ func TestH264Oracle(t *testing.T) {
 		{"scaling-lists", "320x240", []string{"-c:v", "libx264", "-preset", "medium", "-x264-params", "cqm=jvt", "-pix_fmt", "yuv420p"}, false, cmpOpts{}},
 		{"ntsc-rate", "320x240", x264("-r", "30000/1001", "-pix_fmt", "yuv420p"), false, cmpOpts{}},
 		{"videotoolbox", "640x360", []string{"-c:v", "h264_videotoolbox", "-b:v", "1M", "-pix_fmt", "yuv420p"}, true, cmpOpts{}},
+		{"nvenc", "640x360", []string{"-c:v", "h264_nvenc", "-b:v", "1M", "-pix_fmt", "yuv420p"}, true, cmpOpts{}},
+		{"nvenc-bframes", "640x360", []string{"-c:v", "h264_nvenc", "-b:v", "1M", "-bf", "2", "-pix_fmt", "yuv420p"}, true, cmpOpts{}},
+		{"qsv", "640x360", []string{"-c:v", "h264_qsv", "-b:v", "1M", "-pix_fmt", "nv12"}, true, cmpOpts{}},
+		{"mf", "640x360", []string{"-c:v", "h264_mf", "-b:v", "1M", "-pix_fmt", "nv12"}, true, cmpOpts{}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -338,6 +342,10 @@ func TestHEVCOracle(t *testing.T) {
 		{"scaling-lists", "320x240", []string{"-c:v", "libx265", "-preset", "medium", "-tag:v", "hvc1", "-x265-params", "log-level=error:scaling-list=default", "-pix_fmt", "yuv420p"}, false, cmpOpts{}},
 		{"long-gop-rps", "320x240", []string{"-c:v", "libx265", "-preset", "slow", "-tag:v", "hvc1", "-x265-params", "log-level=error:ref=4:bframes=4", "-pix_fmt", "yuv420p"}, false, cmpOpts{}},
 		{"videotoolbox", "640x360", cat([]string{"-c:v", "hevc_videotoolbox", "-b:v", "1M", "-tag:v", "hvc1", "-pix_fmt", "yuv420p10le", "-profile:v", "main10"}, hlg), true, cmpOpts{wantColor: true}},
+		{"nvenc", "640x360", []string{"-c:v", "hevc_nvenc", "-b:v", "1M", "-tag:v", "hvc1", "-pix_fmt", "yuv420p"}, true, cmpOpts{}},
+		{"nvenc-main10", "640x360", cat([]string{"-c:v", "hevc_nvenc", "-b:v", "1M", "-tag:v", "hvc1", "-pix_fmt", "p010le", "-profile:v", "main10"}, hlg), true, cmpOpts{wantColor: true}},
+		{"qsv", "640x360", []string{"-c:v", "hevc_qsv", "-b:v", "1M", "-tag:v", "hvc1", "-pix_fmt", "nv12"}, true, cmpOpts{}},
+		{"qsv-main10", "640x360", cat([]string{"-c:v", "hevc_qsv", "-b:v", "1M", "-tag:v", "hvc1", "-pix_fmt", "p010le", "-profile:v", "main10"}, hlg), true, cmpOpts{wantColor: true}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

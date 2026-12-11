@@ -1456,21 +1456,10 @@ func (v *videoStream) copyOut(pic codec.Picture) (*codec.VideoFrame, error) {
 // decodeStill loads a still image as a frame, honouring EXIF orientation.
 // Transparent parts of the image show bg (nil is black).
 func decodeStill(path string, bg color.Color) (*codec.VideoFrame, error) {
-	data, err := os.ReadFile(path)
+	img, format, orient, err := decodeImage(path)
 	if err != nil {
 		return nil, err
 	}
-	img, format, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
-		var uf *videoprobe.UnsupportedFormatError
-		if _, perr := videoprobe.Probe(context.Background(), bytes.NewReader(data), int64(len(data))); errors.As(perr, &uf) && uf.Format == "heif" {
-			return nil, fmt.Errorf("govideo: %s: %w", path, &ErrCodecUnavailable{Codec: "heic", Op: Decode,
-				Reason: "HEIC and AVIF stills need the operating system's image decoder, which is not connected yet"})
-		}
-		return nil, fmt.Errorf("govideo: %s: %w", path, err)
-	}
-	// JPEG, PNG and WebP can each say which way up the picture goes.
-	orient := process.EXIFOrientation(bytes.NewReader(data))
 	if format == "webp" {
 		// Lossy WebP is limited-range video Y'CbCr, not JPEG's full range.
 		switch m := img.(type) {
@@ -1481,4 +1470,24 @@ func decodeStill(path string, bg color.Color) (*codec.VideoFrame, error) {
 		}
 	}
 	return process.FromImageOver(process.Orient(img, orient), bg), nil
+}
+
+// decodeImage reads an image file: the picture as it is stored, the name of
+// its format, and the EXIF orientation it asks to be shown in (JPEG, PNG and
+// WebP can each say which way up the picture goes).
+func decodeImage(path string) (img image.Image, format string, orient int, err error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	img, format, err = image.Decode(bytes.NewReader(data))
+	if err != nil {
+		var uf *videoprobe.UnsupportedFormatError
+		if _, perr := videoprobe.Probe(context.Background(), bytes.NewReader(data), int64(len(data))); errors.As(perr, &uf) && uf.Format == "heif" {
+			return nil, "", 0, fmt.Errorf("govideo: %s: %w", path, &ErrCodecUnavailable{Codec: "heic", Op: Decode,
+				Reason: "HEIC and AVIF stills need the operating system's image decoder, which is not connected yet"})
+		}
+		return nil, "", 0, fmt.Errorf("govideo: %s: %w", path, err)
+	}
+	return img, format, process.EXIFOrientation(bytes.NewReader(data)), nil
 }

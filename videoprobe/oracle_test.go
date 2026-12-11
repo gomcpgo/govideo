@@ -74,6 +74,18 @@ var fixtures = []fixture{
 		"-x265-params", "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"}), hdr: "pq"},
 	{name: "hevc_vt_hlg.mov", args: cat(lavfi("testsrc2=d=2:s=1920x1080:r=30", ""), []string{"-c:v", "hevc_videotoolbox", "-profile:v", "main10", "-pix_fmt", "p010le", "-b:v", "6M", "-tag:v", "hvc1",
 		"-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc"}), opt: true},
+	// Streams of the hardware encoders a Windows machine may have (NVIDIA
+	// through NVENC, Intel through Quick Sync) and of Media Foundation's own
+	// encoder: other parameter sets, SEI and reference structures than libx264
+	// and libx265 write. They are made only where the machine has the device
+	// and a driver this ffmpeg accepts (NVENC in ffmpeg 9.1: NVIDIA driver
+	// 610.00 or later), and are skipped elsewhere.
+	{name: "h264_nvenc.mp4", args: cat(lavfi("testsrc2=d=2:s=1280x720:r=30", asrc), []string{"-c:v", "h264_nvenc", "-b:v", "2M", "-bf", "2", "-pix_fmt", "yuv420p", "-c:a", "aac"}), opt: true},
+	{name: "h264_qsv.mp4", args: cat(lavfi("testsrc2=d=2:s=1280x720:r=30", asrc), []string{"-c:v", "h264_qsv", "-b:v", "2M", "-pix_fmt", "nv12", "-c:a", "aac"}), opt: true},
+	{name: "h264_mf.mp4", args: cat(lavfi("testsrc2=d=2:s=1280x720:r=30", asrc), []string{"-c:v", "h264_mf", "-b:v", "2M", "-pix_fmt", "nv12", "-c:a", "aac"}), opt: true},
+	{name: "hevc_nvenc_hlg.mp4", args: cat(lavfi("testsrc2=d=2:s=1280x720:r=30", ""), []string{"-vf", "setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc:range=tv",
+		"-c:v", "hevc_nvenc", "-profile:v", "main10", "-pix_fmt", "p010le", "-b:v", "3M", "-tag:v", "hvc1"}), opt: true, hdr: "hlg"},
+	{name: "hevc_qsv.mkv", args: cat(lavfi("testsrc2=d=2:s=1280x720:r=30", asrc), []string{"-c:v", "hevc_qsv", "-b:v", "2M", "-pix_fmt", "nv12", "-c:a", "aac"}), opt: true},
 	{name: "av1_opus.mp4", args: cat(lavfi(vsrc, asrc), []string{"-c:v", "libsvtav1", "-preset", "12", "-c:a", "libopus"})},
 	{name: "av1_10bit.mkv", args: cat(lavfi(vsrc, ""), []string{"-c:v", "libsvtav1", "-preset", "12", "-pix_fmt", "yuv420p10le"})},
 	{name: "vp9_opus.webm", args: cat(lavfi(vsrc, asrc), []string{"-c:v", "libvpx-vp9", "-b:v", "300k", "-cpu-used", "8", "-c:a", "libopus"})},

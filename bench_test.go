@@ -2,6 +2,9 @@ package govideo
 
 import (
 	"context"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gomcpgo/govideo/caption"
+	"github.com/gomcpgo/govideo/codec"
 	"github.com/gomcpgo/govideo/videoprobe"
 )
 
@@ -148,6 +153,53 @@ func BenchmarkExport(b *testing.B) {
 			}
 			if frames > 0 {
 				b.ReportMetric(float64(time.Since(start).Microseconds())/1000/float64(frames), "ms/frame")
+			}
+		})
+	}
+}
+
+// BenchmarkLayers lays a logo and a caption of two lines over a 1920x1080
+// picture, as an export does for every frame they are on: "new" over a
+// picture that changes every frame (a clip), which is copied first, and
+// "held" over one that does not (a still), where nothing is done after the
+// first frame.
+func BenchmarkLayers(b *testing.B) {
+	dir := b.TempDir()
+	logo := image.NewNRGBA(image.Rect(0, 0, 400, 160))
+	for y := range 160 {
+		for x := range 400 {
+			logo.SetNRGBA(x, y, color.NRGBA{uint8(x), uint8(y), 200, uint8(55 + x/2)})
+		}
+	}
+	f, err := os.Create(filepath.Join(dir, "logo.png"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := png.Encode(f, logo); err != nil {
+		b.Fatal(err)
+	}
+	f.Close()
+	cv := Canvas{Width: 1920, Height: 1080, FrameRate: R(30, 1)}
+	tl := NewTimeline(cv)
+	tl.AddOverlay(f.Name(), OverlayOptions{Anchor: AnchorBottomRight, X: -0.02, Y: -0.03, Opacity: 0.8})
+	cues := []caption.Cue{{Start: 0, End: time.Hour, Text: "A caption of two lines, burned into the picture,\nas long as captions usually are"}}
+	frameAt := func(d time.Duration) int64 { return int64(d.Seconds()*30 + 0.5) }
+	base := codec.NewVideoFrame(cv.Width, cv.Height)
+	for _, mode := range []string{"new", "held"} {
+		b.Run(mode, func(b *testing.B) {
+			ls, err := newLayers(tl, cv, []burnItem{{"subs", cues, CaptionStyle{}}}, frameAt, 30*3600)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if _, err := ls.frame(0, base, true, false); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := range b.N {
+				if _, err := ls.frame(int64(i+1), base, mode == "new", false); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}
