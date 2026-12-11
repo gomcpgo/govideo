@@ -23,6 +23,7 @@ var (
 	cgImageSourceGetType               func(src uintptr) uintptr
 	cgImageSourceCreateImageAtIndex    func(src uintptr, i int, options uintptr) uintptr
 	cgImageSourceCopyPropertiesAtIndex func(src uintptr, i int, options uintptr) uintptr
+	cgImageSourceGetStatusAtIndex      func(src uintptr, i int) int32
 	cgImageGetWidth                    func(img uintptr) int
 	cgImageGetHeight                   func(img uintptr) int
 	cgImageGetAlphaInfo                func(img uintptr) uint32
@@ -68,6 +69,7 @@ func loadImageIO() error {
 		bind(&cgImageSourceGetType, io, "CGImageSourceGetType")
 		bind(&cgImageSourceCreateImageAtIndex, io, "CGImageSourceCreateImageAtIndex")
 		bind(&cgImageSourceCopyPropertiesAtIndex, io, "CGImageSourceCopyPropertiesAtIndex")
+		bind(&cgImageSourceGetStatusAtIndex, io, "CGImageSourceGetStatusAtIndex")
 		bind(&cgImageGetWidth, cg, "CGImageGetWidth")
 		bind(&cgImageGetHeight, cg, "CGImageGetHeight")
 		bind(&cgImageGetAlphaInfo, cg, "CGImageGetAlphaInfo")
@@ -166,7 +168,7 @@ func DecodeImage(data []byte) (image.Image, int, error) {
 	info, opaque := uint32(alphaPremultipliedLast), false
 	switch cgImageGetAlphaInfo(img) {
 	case alphaNone, alphaNoneSkipLast, alphaNoneSkipFirst:
-		info, opaque = alphaNoneSkipLast, true
+		opaque = true
 	}
 	var ctx uintptr
 	if space := cgImageGetColorSpace(img); space != 0 && cgColorSpaceGetModel(space) == modelRGB &&
@@ -185,20 +187,35 @@ func DecodeImage(data []byte) (image.Image, int, error) {
 		return nil, 0, fmt.Errorf("oscodec: the system could not make a bitmap of %dx%d", w, h)
 	}
 	defer cfRelease(ctx)
-	cgContextSetBlendMode(ctx, blendCopy) // the picture replaces what the memory held
-	cgContextDrawImage(ctx, cgRect{0, 0, float64(w), float64(h)}, img)
 	mem, stride := cgBitmapContextGetData(ctx), cgBitmapContextGetBytesPerRow(ctx)
 	if mem == nil || stride < 4*w {
-		return nil, 0, fmt.Errorf("oscodec: the system could not decode the picture")
+		return nil, 0, fmt.Errorf("oscodec: the system could not make a bitmap of %dx%d", w, h)
 	}
 	px := unsafe.Slice((*byte)(mem), stride*h)
+
+	// ImageIO decodes when the picture is drawn, and a picture it cannot
+	// decode (a file cut short after its header) is drawn as nothing, with no
+	// error. So the memory starts as a sample no drawing leaves behind: a
+	// colour with no opacity, which a picture with the alpha multiplied in
+	// cannot hold. Any of it left, or a sample that is not opaque in a
+	// picture that has no transparency, is a picture that was not decoded.
+	for i := 0; i+4 <= len(px); i += 4 {
+		px[i], px[i+1], px[i+2], px[i+3] = 255, 255, 255, 0
+	}
+	cgContextSetBlendMode(ctx, blendCopy) // the picture replaces what the memory held
+	cgContextDrawImage(ctx, cgRect{0, 0, float64(w), float64(h)}, img)
+	// CGImageSourceStatus: 0 is complete, the rest (unexpected end of file,
+	// invalid data, ...) are negative.
+	if status := cgImageSourceGetStatusAtIndex(src, 0); status < 0 {
+		return nil, 0, fmt.Errorf("oscodec: the system could not decode the picture (status %d)", status)
+	}
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
 	for y := range h {
 		row := out.Pix[y*out.Stride : y*out.Stride+4*w]
 		copy(row, px[y*stride:])
-		if opaque {
-			for x := 3; x < len(row); x += 4 {
-				row[x] = 255
+		for x := 0; x < len(row); x += 4 {
+			if a := row[x+3]; a == 0 && row[x]|row[x+1]|row[x+2] != 0 || opaque && a != 255 {
+				return nil, 0, fmt.Errorf("oscodec: the system could not decode the picture")
 			}
 		}
 	}

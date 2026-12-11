@@ -394,11 +394,12 @@ func TestHEICDamaged(t *testing.T) {
 		if err := os.WriteFile(path, data, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		_, err := stillFrame(path, 320, 240, color.Black)
+		back := color.NRGBA{200, 40, 120, 255} // so that the failure says whether anything was drawn
+		got, err := stillFrame(path, 320, 240, back)
 		var cu *govideo.ErrCodecUnavailable
 		switch {
 		case err == nil:
-			t.Errorf("%s: the file was read as a picture", name)
+			t.Errorf("%s: the file was read as a picture (its middle is %v over a background of %v)", name, got.RGBAAt(160, 120), back)
 		case errors.As(err, &cu):
 			t.Errorf("%s: %v, want an error of the file, not of a missing codec", name, err)
 		case !strings.Contains(err.Error(), "damaged.heic"):
