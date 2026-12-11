@@ -159,7 +159,15 @@ go run ./internal/testreport ./...
 
 It takes the arguments of `go test`. With `GOVIDEO_ORACLE_STRICT=1` a test that would skip for want of ffmpeg fails instead; CI sets it on every runner.
 
-CI runs the suite three ways on each platform: as above, with `GOEXPERIMENT=simd` (the vector kernels, which are held to the scalar ones bit for bit), and with `-tags purego`.
+The suite has three builds to pass: the one above, the one with `GOEXPERIMENT=simd` (the vector kernels, which are held to the scalar ones bit for bit), and that one with `-tags purego` (which puts the scalar kernels back). This runs all three on the machine at hand, with gofmt and `go vet`, the oracle strict, and a line for each step at the end:
+
+```
+go run ./internal/fulltest
+```
+
+Run it before merging: a pull request's checks on GitHub are five jobs, each of which tests something no other does (the Go code on Linux, the AVX2 and the NEON kernels, the macOS and the Windows system codecs), so that they are done in minutes. Every platform three ways runs after a merge into `main`, when a pull request changes the workflows, and by hand (`gh workflow run full.yml --ref <branch>`).
+
+A run of ffmpeg or ffprobe that has not ended after a fifth of `go test`'s `-timeout` (two minutes of the usual ten) is killed and made once more.
 
 Test media is generated at test time and never committed, apart from two WebP stills of a few hundred bytes written out in `webp_test.go`.
 
@@ -168,6 +176,8 @@ To check your own footage, point the suite at a folder of media files. Each file
 ```
 GOVIDEO_TEST_MEDIA=/path/to/videos go test . -run TestRealMedia -v
 ```
+
+With the variable set, `fulltest` runs this once as its last step.
 
 `TestMeasureH264` (see its comment) encodes the same folder with a range of encoder settings and writes size, PSNR, SSIM and VMAF for each to a CSV file. It is how the encoder defaults were chosen.
 
