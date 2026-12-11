@@ -497,6 +497,13 @@ func corpusStills(t *testing.T, dir string) {
 	for _, in := range corpusFiles(t, dir) {
 		name := filepath.Base(in)
 		t.Run(name, func(t *testing.T) {
+			// A HEIC or AVIF still is decoded by the system, where it can.
+			if ext := strings.ToLower(filepath.Ext(in)); ext == ".heic" || ext == ".avif" {
+				var cu *govideo.ErrCodecUnavailable
+				if _, err := stillFrame(in, 64, 64, color.Black); errors.As(err, &cu) {
+					t.Skipf("no decoder for this still on this machine: %v", err)
+				}
+			}
 			if p := stillPSNR(t, in, filepath.Join(tmp, name+".mov")); p < 32 {
 				t.Errorf("picture differs from the oracle's (PSNR %.1f dB): wrong orientation, colour or transparency", p)
 			}
@@ -528,8 +535,17 @@ func stillPSNR(t *testing.T, in, out string) float64 {
 	}
 	// The oracle lays the image over the same background, at the even
 	// offsets Fit uses; for an opaque image that is just the padding.
+	// The picture of a HEIF file may be a group of streams, its tiles (a
+	// phone's photograph is one): the oracle calls the whole picture g:0,
+	// and a file of one coded picture has no such group.
+	picture := "[1:v]"
+	if ext := strings.ToLower(filepath.Ext(in)); ext == ".heic" || ext == ".avif" {
+		if oracle.TryFFmpeg("-i", in, "-filter_complex", "[0:g:0]null", "-frames:v", "1", "-f", "null", "-") == nil {
+			picture = "[1:g:0]"
+		}
+	}
 	raw := oracle.FFmpegOutput(t, "-f", "lavfi", "-i", "color=c=0x2040C0:s=640x360", "-i", in, "-filter_complex",
-		"[1:v]scale=640:360:force_original_aspect_ratio=decrease[fg];[0:v][fg]overlay=trunc((W-w)/4)*2:trunc((H-h)/4)*2:format=auto,format=gbrp,scale=64:36",
+		picture+"scale=640:360:force_original_aspect_ratio=decrease[fg];[0:v][fg]overlay=trunc((W-w)/4)*2:trunc((H-h)/4)*2:format=auto,format=gbrp,scale=64:36",
 		"-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
 	if len(raw) != len(ours[0]) {
 		t.Fatal("the oracle cannot read the image")

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -315,8 +316,16 @@ func TestUnsupportedInputErrors(t *testing.T) {
 	if err := os.WriteFile(heic, []byte("\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic\x00\x00\x00\x08free"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := export(func(tl *govideo.Timeline) { tl.AddImage(heic, time.Second, govideo.ImageOptions{}) }); !errors.As(err, &cu) || cu.Codec != "heic" {
-		t.Errorf("HEIC still: %v, want ErrCodecUnavailable for heic", err)
+	// A HEIC still is decoded by the system. Where it has no decoder that
+	// is a missing codec; where it has one, a file with no picture in it is
+	// the file's fault (heic_test.go covers the pictures).
+	err := export(func(tl *govideo.Timeline) { tl.AddImage(heic, time.Second, govideo.ImageOptions{}) })
+	if _, herr := govideo.Available("hevc", govideo.Decode); herr != nil {
+		if !errors.As(err, &cu) || cu.Codec != "heic" || cu.Reason == "" {
+			t.Errorf("HEIC still: %v, want ErrCodecUnavailable for heic", err)
+		}
+	} else if err == nil || !strings.Contains(err.Error(), "a.heic") {
+		t.Errorf("HEIC still with no picture: %v, want an error that names the file", err)
 	}
 }
 

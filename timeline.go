@@ -322,6 +322,10 @@ func (t *Timeline) AddClip(path string, o ClipOptions) {
 }
 
 // AddImage appends a still image shown for d, with silence on the audio side.
+// The image may be a PNG, JPEG, GIF or WebP file, or, where the operating
+// system decodes it (macOS; Windows with the HEIF Image and HEVC Video
+// Extensions), a HEIC file: elsewhere a HEIC file is an ErrCodecUnavailable
+// when the timeline is exported.
 func (t *Timeline) AddImage(path string, d time.Duration, o ImageOptions) {
 	t.items = append(t.items, item{kind: itemImage, path: path, dur: d, image: o})
 }
@@ -338,8 +342,8 @@ func (t *Timeline) AddCaptions(path string, o CaptionOptions) {
 }
 
 // AddOverlay lays an image over the picture: a logo in a corner, a
-// watermark. The image may be a PNG, GIF, WebP or JPEG file; where it is
-// transparent or translucent the picture under it shows. It lies over
+// watermark. The image may be a file of any kind AddImage takes; where it
+// is transparent or translucent the picture under it shows. It lies over
 // whatever the timeline shows while it is on, fades and transitions
 // included, and under burned-in captions; an overlay added later lies over
 // those added before.

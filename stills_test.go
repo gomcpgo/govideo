@@ -351,61 +351,68 @@ func (s orientedStill) ext() string { return s.name[:strings.IndexAny(s.name+","
 // marked points of the stored image should have gone. It needs no oracle:
 // the export is Motion JPEG, read back with Frame.
 func TestStillOrientation(t *testing.T) {
-	back := stillBack
 	dir := t.TempDir()
-	const cw, ch = 640, 360
 	for i, s := range orientedStills(t) {
 		for o := 1; o <= 8; o++ {
 			t.Run(fmt.Sprintf("%s/%d", s.name, o), func(t *testing.T) {
-				data := s.make(o)
-				if s.check != nil {
-					s.check(t, data)
-				}
-				in := filepath.Join(dir, fmt.Sprintf("%d-%d.%s", i, o, s.ext()))
-				if err := os.WriteFile(in, data, 0o644); err != nil {
-					t.Fatal(err)
-				}
-				tl := govideo.NewTimeline(govideo.Canvas{Width: cw, Height: ch, FrameRate: govideo.R(30, 1), Background: back})
-				tl.AddImage(in, time.Second/10, govideo.ImageOptions{})
-				out := in + ".mov"
-				if err := tl.Export(context.Background(), out, govideo.ExportOptions{Profile: govideo.ProfileIntermediate}); err != nil {
-					t.Fatal(err)
-				}
-				img, err := govideo.Frame(context.Background(), out, govideo.FrameOptions{})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if img.Bounds() != image.Rect(0, 0, cw, ch) {
-					t.Fatalf("the export is %v, want %dx%d", img.Bounds(), cw, ch)
-				}
-				// The still as displayed: its sides change places from
-				// orientation 5 on. It is fitted inside the canvas and
-				// centred, with the background around it.
-				dw, dh := float64(s.w), float64(s.h)
-				if o >= 5 {
-					dw, dh = dh, dw
-				}
-				scale := math.Min(cw/dw, ch/dh)
-				x0, y0 := (cw-dw*scale)/2, (ch-dh*scale)/2
-				at := func(x, y int, want color.NRGBA, what string) {
-					t.Helper()
-					r, g, b, _ := img.At(x, y).RGBA()
-					if !near(int(r>>8), int(want.R), s.tol) || !near(int(g>>8), int(want.G), s.tol) || !near(int(b>>8), int(want.B), s.tol) {
-						t.Errorf("%s, at (%d,%d) of the export: rgb(%d,%d,%d), want rgb(%d,%d,%d)", what, x, y, r>>8, g>>8, b>>8, want.R, want.G, want.B)
-					}
-				}
-				for _, m := range s.marks {
-					u, v := shown(o, m.u, m.v)
-					at(int(x0+u*dw*scale), int(y0+v*dh*scale), m.c, fmt.Sprintf("the stored picture's (%.0f%%, %.0f%%)", m.u*100, m.v*100))
-				}
-				// Beside the still the canvas shows: left and right of an
-				// upright shape, or of a square one.
-				if x0 >= 16 {
-					at(int(x0/2), ch/2, back, "the bar on the left")
-					at(cw-int(x0/2), ch/2, back, "the bar on the right")
-				}
+				showsOriented(t, filepath.Join(dir, fmt.Sprintf("%d-%d.%s", i, o, s.ext())), s, o)
 			})
 		}
+	}
+}
+
+// showsOriented writes the still s out to the file in, as it is stored for
+// orientation o, exports it over stillBack and checks that each of its
+// marks is shown where that orientation puts it.
+func showsOriented(t *testing.T, in string, s orientedStill, o int) {
+	t.Helper()
+	back := stillBack
+	const cw, ch = 640, 360
+	data := s.make(o)
+	if s.check != nil {
+		s.check(t, data)
+	}
+	if err := os.WriteFile(in, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tl := govideo.NewTimeline(govideo.Canvas{Width: cw, Height: ch, FrameRate: govideo.R(30, 1), Background: back})
+	tl.AddImage(in, time.Second/10, govideo.ImageOptions{})
+	out := in + ".mov"
+	if err := tl.Export(context.Background(), out, govideo.ExportOptions{Profile: govideo.ProfileIntermediate}); err != nil {
+		t.Fatal(err)
+	}
+	img, err := govideo.Frame(context.Background(), out, govideo.FrameOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img.Bounds() != image.Rect(0, 0, cw, ch) {
+		t.Fatalf("the export is %v, want %dx%d", img.Bounds(), cw, ch)
+	}
+	// The still as displayed: its sides change places from orientation 5
+	// on. It is fitted inside the canvas and centred, with the background
+	// around it.
+	dw, dh := float64(s.w), float64(s.h)
+	if o >= 5 {
+		dw, dh = dh, dw
+	}
+	scale := math.Min(cw/dw, ch/dh)
+	x0, y0 := (cw-dw*scale)/2, (ch-dh*scale)/2
+	at := func(x, y int, want color.NRGBA, what string) {
+		t.Helper()
+		r, g, b, _ := img.At(x, y).RGBA()
+		if !near(int(r>>8), int(want.R), s.tol) || !near(int(g>>8), int(want.G), s.tol) || !near(int(b>>8), int(want.B), s.tol) {
+			t.Errorf("%s, at (%d,%d) of the export: rgb(%d,%d,%d), want rgb(%d,%d,%d)", what, x, y, r>>8, g>>8, b>>8, want.R, want.G, want.B)
+		}
+	}
+	for _, m := range s.marks {
+		u, v := shown(o, m.u, m.v)
+		at(int(x0+u*dw*scale), int(y0+v*dh*scale), m.c, fmt.Sprintf("the stored picture's (%.0f%%, %.0f%%)", m.u*100, m.v*100))
+	}
+	// Beside the still the canvas shows: left and right of an upright
+	// shape, or of a square one.
+	if x0 >= 16 {
+		at(int(x0/2), ch/2, back, "the bar on the left")
+		at(cw-int(x0/2), ch/2, back, "the bar on the right")
 	}
 }
 
