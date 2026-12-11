@@ -1,0 +1,31 @@
+name: full
+# Every platform, three ways: fifteen jobs, six of them on the macOS runners,
+# of which GitHub starts few at a time. So it does not run for every push to
+# a pull request (ci.yml does, with five jobs) but:
+#
+#   - after each merge into main;
+#   - when a pull request changes the workflows themselves;
+#   - by hand, for any branch: gh workflow run full.yml --ref <branch>
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ['.github/**']
+  workflow_dispatch:
+
+concurrency:
+  group: full-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, windows-latest, ubuntu-latest, ubuntu-24.04-arm]
+        variant: [default, simd, purego]
+    name: test (${{ matrix.os }}, ${{ matrix.variant }})
+    uses: ./.github/workflows/test.yml
+    with:
+      os: ${{ matrix.os }}
+      variant: ${{ matrix.variant }}

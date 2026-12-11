@@ -1,0 +1,85 @@
+name: test
+# One build of the module, vetted and tested on one runner. ci.yml and
+# full.yml say which builds and which runners.
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: The runner.
+        required: true
+        type: string
+      variant:
+        description: >-
+          default; simd (GOEXPERIMENT=simd: the vector kernels); or purego
+          (the same with -tags purego: the scalar kernels of that build).
+        required: true
+        type: string
+
+jobs:
+  test:
+    name: test
+    runs-on: ${{ inputs.os }}
+    # A job takes five minutes. One that is still going after twenty is
+    # stuck, and would otherwise hold a runner for six hours.
+    timeout-minutes: 20
+    env:
+      GOEXPERIMENT: ${{ inputs.variant != 'default' && 'simd' || '' }}
+      GOFLAGS: ${{ inputs.variant == 'purego' && '-tags=purego' || '' }}
+      # A test that cannot run for want of the oracle fails rather than
+      # skips, so it cannot stop running unnoticed: every runner's ffmpeg
+      # has the encoders the fixtures need.
+      GOVIDEO_ORACLE_STRICT: '1'
+      # The simd variant must test the vector kernels: on a processor that
+      # lacks what they need they fall back to the scalar code, and the
+      # tests that compare the two would pass without running them.
+      GOVIDEO_REQUIRE_VECTOR: ${{ inputs.variant == 'simd' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      # ffmpeg/ffprobe are black-box test oracles only (SPEC §11).
+      - name: Install ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install ffmpeg (macOS, Apple silicon)
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        run: brew install ffmpeg
+      # Homebrew has had no binary packages for Intel Macs since September
+      # 2026: there it builds ffmpeg and all that ffmpeg needs from source,
+      # which took one to three hours on this runner and then failed. This is
+      # a static build of the same release, with the encoders the fixtures
+      # need (libx264, libx265, libvpx, libsvtav1, libopus, libmp3lame and
+      # the system's). Both files are checked against the sums written here;
+      # for another release change the address, the sums and the cache key.
+      - name: Cache ffmpeg (macOS, Intel)
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        uses: actions/cache@v4
+        with:
+          path: ~/ffmpeg
+          key: ffmpeg-macos-amd64-9.1-1795212433
+      - name: Install ffmpeg (macOS, Intel)
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: |
+          if ! [ -x ~/ffmpeg/ffmpeg ] || ! [ -x ~/ffmpeg/ffprobe ]; then
+            mkdir -p ~/ffmpeg && cd ~/ffmpeg
+            from=https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1
+            curl -fsSL --retry 5 --retry-all-errors -O "$from/ffmpeg.zip" -O "$from/ffprobe.zip"
+            echo "35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e  ffmpeg.zip" | shasum -a 256 -c
+            echo "41ca7b7cba7992e33f1da3f1bf54db8ec103a4d387b1bfac3162062e8b1074ad  ffprobe.zip" | shasum -a 256 -c
+            unzip -o -q ffmpeg.zip && unzip -o -q ffprobe.zip && rm ffmpeg.zip ffprobe.zip
+          fi
+          echo "$HOME/ffmpeg" >> "$GITHUB_PATH"
+          ~/ffmpeg/ffmpeg -hide_banner -version | head -1
+      - name: Install ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        # The full build: Chocolatey's plain ffmpeg package has no libsvtav1,
+        # which the AV1 fixtures need.
+        run: choco install ffmpeg-full -y
+      - name: gofmt
+        if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      # go test, plus a list of the tests that skipped and why, in the log
+      # and in the job summary.
+      - run: go run ./internal/testreport ./...
