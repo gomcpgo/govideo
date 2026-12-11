@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -42,15 +41,15 @@ func needTools(t *testing.T) {
 func ffmpeg(t *testing.T, args ...string) {
 	t.Helper()
 	args = append([]string{"-hide_banner", "-loglevel", "error", "-y"}, args...)
-	if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+	if _, out, err := oracle.Run("ffmpeg", args...); err != nil {
 		oracle.Missing(t, "ffmpeg %v: %v\n%s", args, err, out)
 	}
 }
 
 func ffprobe(t *testing.T, path string) ffOut {
 	t.Helper()
-	out, err := exec.Command("ffprobe", "-v", "error", "-show_streams", "-show_format",
-		"-count_packets", "-of", "json", path).Output()
+	out, _, err := oracle.Run("ffprobe", "-v", "error", "-show_streams", "-show_format",
+		"-count_packets", "-of", "json", path)
 	if err != nil {
 		t.Fatalf("ffprobe: %v", err)
 	}
@@ -113,7 +112,7 @@ func TestOracleLive(t *testing.T) {
 			path := filepath.Join(dir, "live"+live+".webm")
 			args := cat([]string{"-hide_banner", "-loglevel", "error"}, srcVideo, srcAudio,
 				[]string{"-c:v", "libvpx", "-c:a", "libopus", "-live", live, "-f", "webm", "pipe:1"})
-			out, err := exec.Command("ffmpeg", args...).Output()
+			out, _, err := oracle.Run("ffmpeg", args...)
 			if err != nil {
 				oracle.Missing(t, "ffmpeg: %v", err)
 			}

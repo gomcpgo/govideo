@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -27,7 +26,7 @@ func needOracle(t *testing.T) {
 }
 
 var encoders = sync.OnceValue(func() string {
-	b, _ := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output()
+	b, _, _ := oracle.Run("ffmpeg", "-hide_banner", "-encoders")
 	return string(b)
 })
 
@@ -59,7 +58,7 @@ func generate(t *testing.T, optional bool, out string, args ...string) string {
 			oracle.Missing(t, "this ffmpeg has no %s encoder", enc)
 		}
 	}
-	if b, err := exec.Command("ffmpeg", full...).CombinedOutput(); err != nil {
+	if _, b, err := oracle.Run("ffmpeg", full...); err != nil {
 		if optional {
 			t.Skipf("ffmpeg could not produce fixture: %v\n%s", err, b)
 		}
@@ -94,7 +93,7 @@ type probeStream struct {
 
 func ffprobe(t *testing.T, path string) probeStream {
 	t.Helper()
-	out, err := exec.Command("ffprobe", "-v", "error", "-show_streams", "-of", "json", path).Output()
+	out, _, err := oracle.Run("ffprobe", "-v", "error", "-show_streams", "-of", "json", path)
 	if err != nil {
 		t.Fatalf("ffprobe: %v", err)
 	}
