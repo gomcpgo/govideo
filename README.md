@@ -159,6 +159,8 @@ go run ./internal/testreport ./...
 
 It takes the arguments of `go test`. With `GOVIDEO_ORACLE_STRICT=1` a test that would skip for want of ffmpeg fails instead; CI sets it on every runner.
 
+Some fixtures are made by an encoder that only some machines have: VideoToolbox's on macOS, and on Windows NVIDIA's (`h264_nvenc`, `hevc_nvenc`), Intel's (`h264_qsv`, `hevc_qsv`) and Media Foundation's own (`h264_mf`). They are skipped where ffmpeg cannot make them, also with `GOVIDEO_ORACLE_STRICT=1`. The NVIDIA encoders of ffmpeg 9.1 need NVIDIA driver 610.00 or later; with an older driver their fixtures are skipped, and the reason given is ffmpeg's message.
+
 The suite has three builds to pass: the one above, the one with `GOEXPERIMENT=simd` (the vector kernels, which are held to the scalar ones bit for bit), and that one with `-tags purego` (which puts the scalar kernels back). This runs all three on the machine at hand, with gofmt and `go vet`, the oracle strict, and a line for each step at the end:
 
 ```

@@ -406,21 +406,37 @@ func TestDecodeOSCodecs(t *testing.T) {
 	fixtures := []struct {
 		name string
 		args []string
-		tol  int // colour tolerance
+		tol  int  // colour tolerance
+		opt  bool // made by an encoder only some machines have: skipped where it cannot be made
 	}{
-		{"h264_bframes.mp4", cat([]string{"-vf", tv709}, x264, []string{"-bf", "3", "-b_strategy", "0", "-g", "45"}, tag709, aac), 14},
-		{"h264_baseline.mp4", cat([]string{"-vf", tv709}, x264, []string{"-profile:v", "baseline"}, tag709, aac), 14},
-		{"h264_bpyramid_mkv.mkv", cat([]string{"-vf", tv709}, x264, []string{"-bf", "5", "-b-pyramid", "normal", "-refs", "4", "-g", "20"}, tag709, aac), 14},
+		{"h264_bframes.mp4", cat([]string{"-vf", tv709}, x264, []string{"-bf", "3", "-b_strategy", "0", "-g", "45"}, tag709, aac), 14, false},
+		{"h264_baseline.mp4", cat([]string{"-vf", tv709}, x264, []string{"-profile:v", "baseline"}, tag709, aac), 14, false},
+		{"h264_bpyramid_mkv.mkv", cat([]string{"-vf", tv709}, x264, []string{"-bf", "5", "-b-pyramid", "normal", "-refs", "4", "-g", "20"}, tag709, aac), 14, false},
 		{"h264_bt601.mp4", cat([]string{"-vf", "scale=in_range=full:in_color_matrix=bt601:out_range=tv:out_color_matrix=bt601"}, x264,
-			[]string{"-colorspace", "smpte170m", "-color_primaries", "smpte170m", "-color_trc", "smpte170m", "-color_range", "tv"}, aac), 14},
+			[]string{"-colorspace", "smpte170m", "-color_primaries", "smpte170m", "-color_trc", "smpte170m", "-color_range", "tv"}, aac), 14, false},
 		{"h264_fullrange.mp4", cat([]string{"-vf", "scale=in_range=full:in_color_matrix=bt601:out_range=full:out_color_matrix=bt709"},
 			[]string{"-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuvj420p",
-				"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "pc"}, aac), 14},
-		{"h264_aac_44k_mono.mp4", cat([]string{"-vf", tv709}, x264, tag709, []string{"-c:a", "aac", "-b:a", "96k", "-ar", "44100", "-ac", "1"}), 14},
+				"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "pc"}, aac), 14, false},
+		{"h264_aac_44k_mono.mp4", cat([]string{"-vf", tv709}, x264, tag709, []string{"-c:a", "aac", "-b:a", "96k", "-ar", "44100", "-ac", "1"}), 14, false},
 		{"hevc_main.mp4", cat([]string{"-vf", tv709, "-c:v", "libx265", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-			"-tag:v", "hvc1", "-x265-params", "log-level=error:bframes=3"}, tag709, aac), 14},
+			"-tag:v", "hvc1", "-x265-params", "log-level=error:bframes=3"}, tag709, aac), 14, false},
 		{"hevc_main10.mov", cat([]string{"-vf", tv709, "-c:v", "libx265", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p10le",
-			"-tag:v", "hvc1", "-x265-params", "log-level=error"}, tag709, aac), 14},
+			"-tag:v", "hvc1", "-x265-params", "log-level=error"}, tag709, aac), 14, false},
+		// Streams of the hardware encoders a Windows machine may have (NVIDIA
+		// through NVENC, Intel through Quick Sync) and of Media Foundation's
+		// own: what a screen recorder or a camera application writes there.
+		// NVENC in ffmpeg 9.1 needs NVIDIA driver 610.00 or later.
+		{"h264_nvenc.mp4", cat([]string{"-vf", tv709, "-c:v", "h264_nvenc", "-b:v", "8M", "-bf", "2", "-pix_fmt", "yuv420p"}, tag709, aac), 14, true},
+		{"h264_qsv.mp4", cat([]string{"-vf", tv709, "-c:v", "h264_qsv", "-b:v", "8M", "-pix_fmt", "nv12"}, tag709, aac), 14, true},
+		// ffmpeg's wrapper of the Media Foundation encoder writes no colour
+		// description, whatever it is told, so this fixture is made in the
+		// matrix a stream that states none is read with.
+		{"h264_mf.mp4", cat([]string{"-vf", "scale=in_range=full:in_color_matrix=bt601:out_range=tv:out_color_matrix=bt601",
+			"-c:v", "h264_mf", "-b:v", "8M", "-pix_fmt", "nv12"}, aac), 14, true},
+		{"hevc_nvenc.mp4", cat([]string{"-vf", tv709, "-c:v", "hevc_nvenc", "-b:v", "8M", "-pix_fmt", "yuv420p", "-tag:v", "hvc1"}, tag709, aac), 14, true},
+		{"hevc_nvenc_main10.mov", cat([]string{"-vf", tv709, "-c:v", "hevc_nvenc", "-b:v", "8M", "-profile:v", "main10", "-pix_fmt", "p010le", "-tag:v", "hvc1"}, tag709, aac), 14, true},
+		{"hevc_qsv.mp4", cat([]string{"-vf", tv709, "-c:v", "hevc_qsv", "-b:v", "8M", "-pix_fmt", "nv12", "-tag:v", "hvc1"}, tag709, aac), 14, true},
+		{"hevc_qsv_main10.mkv", cat([]string{"-vf", tv709, "-c:v", "hevc_qsv", "-b:v", "8M", "-profile:v", "main10", "-pix_fmt", "p010le"}, tag709, aac), 14, true},
 	}
 	for _, fx := range fixtures {
 		t.Run(fx.name, func(t *testing.T) {
@@ -429,6 +445,9 @@ func TestDecodeOSCodecs(t *testing.T) {
 			}
 			in := filepath.Join(dir, fx.name)
 			if err := oracle.TryFFmpeg(cat([]string{"-i", src}, fx.args, []string{in})...); err != nil {
+				if fx.opt {
+					t.Skipf("fixture not buildable here: %v", err)
+				}
 				oracle.Missing(t, "the oracle cannot make this fixture: %v", err)
 			}
 			out := filepath.Join(dir, fx.name+".out.mov")
