@@ -54,8 +54,16 @@ func hevcPicture(t *testing.T, img image.Image, pixFmt, filter string) heicPictu
 	if filter != "" {
 		vf = filter + "," + vf
 	}
-	if err := oracle.TryFFmpeg("-i", src, "-frames:v", "1", "-vf", vf, "-color_range", "pc", "-colorspace", "bt709",
-		"-c:v", "libx265", "-crf", "10", "-x265-params", "log-level=error", "-tag:v", "hvc1", mp4); err != nil {
+	args := []string{"-i", src, "-frames:v", "1", "-vf", vf, "-color_range", "pc", "-colorspace", "bt709",
+		"-c:v", "libx265", "-crf", "10", "-x265-params", "log-level=error", "-tag:v", "hvc1", mp4}
+	err := oracle.TryFFmpeg(args...)
+	if err != nil {
+		// ffmpeg 9.1's mp4 muxer now and then refuses the one packet of a
+		// gray picture ("Not yet implemented"; about 1 run in 40 on a Mac),
+		// and a second run writes it.
+		err = oracle.TryFFmpeg(args...)
+	}
+	if err != nil {
 		oracle.Missing(t, "ffmpeg cannot encode HEVC with libx265: %v", err)
 	}
 	data, err := os.ReadFile(mp4)
