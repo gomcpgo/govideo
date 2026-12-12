@@ -19,10 +19,15 @@
 // whether a fault is a graphics driver's: GOVIDEO_MF_GPU=0 keeps every
 // decoder of the process in software, and GOVIDEO_MF_ADAPTER=n uses the
 // adapter numbered n, from 0, in place of the first.
+//
+// Still pictures whose codec is one of these (HEIC is HEVC) are decoded by
+// the system's picture decoder, DecodeImage: ImageIO on macOS, the Windows
+// Imaging Component on Windows.
 package oscodec
 
 import (
 	"errors"
+	"fmt"
 	"sync/atomic"
 )
 
@@ -142,3 +147,20 @@ type unsupportedError struct{ what string }
 
 func (e *unsupportedError) Error() string        { return "oscodec: " + e.what }
 func (e *unsupportedError) Is(target error) bool { return target == ErrUnsupported }
+
+// MaxImageBytes is the largest picture file DecodeImage takes, and
+// MaxImageSide and MaxImagePixels the largest picture it gives: a file is
+// not trusted, and a picture is four bytes a pixel in memory.
+const (
+	MaxImageBytes  = 1 << 30
+	MaxImageSide   = 1 << 15
+	MaxImagePixels = 1 << 27
+)
+
+// checkImageSize refuses a picture too large to decode, or with no size.
+func checkImageSize(w, h int64) error {
+	if w <= 0 || h <= 0 || w > MaxImageSide || h > MaxImageSide || w*h > MaxImagePixels {
+		return fmt.Errorf("oscodec: a picture of %dx%d is outside what is decoded", w, h)
+	}
+	return nil
+}

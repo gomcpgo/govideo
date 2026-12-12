@@ -2,7 +2,11 @@
 
 package oscodec
 
-import "github.com/gomcpgo/govideo/codec"
+import (
+	"image"
+
+	"github.com/gomcpgo/govideo/codec"
+)
 
 // Load reports whether the operating-system codec frameworks are usable.
 func Load() error { return ErrUnsupported }
@@ -26,3 +30,7 @@ const PairsFields = false
 // Has reports whether the system has a decoder for the codec named; there is
 // none here.
 func Has(string) bool { return false }
+
+// DecodeImage decodes a still picture in a format the operating system
+// reads and govideo does not (HEIC); there is no decoder here.
+func DecodeImage([]byte) (image.Image, int, error) { return nil, 0, ErrUnsupported }

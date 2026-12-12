@@ -258,3 +258,41 @@ func TestAudioSeek(t *testing.T) {
 		})
 	}
 }
+
+// TestHEIFCodec checks which codec a HEIF file is taken to hold, by the
+// brands it states: an AVIF brand anywhere among them is AV1, and anything
+// else, a file too short to say included, is HEVC.
+func TestHEIFCodec(t *testing.T) {
+	for _, c := range []struct{ file, want string }{
+		{"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic", "heic"},
+		{"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1miaf", "avif"},
+		{"\x00\x00\x00\x1cftypmif1\x00\x00\x00\x00mif1avifmiaf", "avif"},
+		{"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1avis", "avif"},
+		// The version of the major brand is not a brand.
+		{"\x00\x00\x00\x18ftypheicavifmif1heic", "heic"},
+		// A brand past the end of the box is not the file's.
+		{"\x00\x00\x00\x14ftypheic\x00\x00\x00\x00mif1avif", "heic"},
+		{"\x00\x00\x00\x18ftypavif", "avif"},
+		{"\xff\xff\xff\xffftypheic\x00\x00\x00\x00avif", "avif"},
+		{"\x00\x00\x00\x00ftypheic\x00\x00\x00\x00avif", "heic"},
+		{"", "heic"},
+		{"\x00\x00\x00\x18ftyp", "heic"},
+	} {
+		if got := heifCodec([]byte(c.file)); got != c.want {
+			t.Errorf("heifCodec(%q) = %q, want %q", c.file, got, c.want)
+		}
+	}
+}
+
+// FuzzHEIFCodec checks that no file makes the reading of its brands go
+// outside it.
+func FuzzHEIFCodec(f *testing.F) {
+	f.Add([]byte("\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1miaf"))
+	f.Add([]byte("\xff\xff\xff\xffftypheic\x00\x00\x00\x00avi"))
+	f.Add([]byte("\x00\x00\x00\x08ftyp"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if got := heifCodec(data); got != "heic" && got != "avif" {
+			t.Fatalf("heifCodec = %q", got)
+		}
+	})
+}

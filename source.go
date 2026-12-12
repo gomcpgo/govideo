@@ -3,6 +3,7 @@ package govideo
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -12,6 +13,7 @@ import (
 	_ "image/png"
 	"io"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -1474,20 +1476,80 @@ func decodeStill(path string, bg color.Color) (*codec.VideoFrame, error) {
 
 // decodeImage reads an image file: the picture as it is stored, the name of
 // its format, and the EXIF orientation it asks to be shown in (JPEG, PNG and
-// WebP can each say which way up the picture goes).
+// WebP can each say which way up the picture goes). A HEIC or AVIF file is
+// decoded by the operating system (SPEC §3, §14.1): its picture is HEVC, or
+// AV1, which govideo does not decode itself.
 func decodeImage(path string) (img image.Image, format string, orient int, err error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, "", 0, err
 	}
 	img, format, err = image.Decode(bytes.NewReader(data))
-	if err != nil {
-		var uf *videoprobe.UnsupportedFormatError
-		if _, perr := videoprobe.Probe(context.Background(), bytes.NewReader(data), int64(len(data))); errors.As(perr, &uf) && uf.Format == "heif" {
-			return nil, "", 0, fmt.Errorf("govideo: %s: %w", path, &ErrCodecUnavailable{Codec: "heic", Op: Decode,
-				Reason: "HEIC and AVIF stills need the operating system's image decoder, which is not connected yet"})
-		}
+	if err == nil {
+		return img, format, process.EXIFOrientation(bytes.NewReader(data)), nil
+	}
+	var uf *videoprobe.UnsupportedFormatError
+	if _, perr := videoprobe.Probe(context.Background(), bytes.NewReader(data), int64(len(data))); !errors.As(perr, &uf) || uf.Format != "heif" {
 		return nil, "", 0, fmt.Errorf("govideo: %s: %w", path, err)
 	}
-	return img, format, process.EXIFOrientation(bytes.NewReader(data)), nil
+	format = heifCodec(data)
+	img, orient, err = oscodec.DecodeImage(data)
+	switch {
+	case err == nil:
+		return img, format, orient, nil
+	case errors.Is(err, oscodec.ErrUnsupported), format == "heic" && !oscodec.Has("hevc"):
+		// A system that lacks the codec of the picture does not always say
+		// so: without an HEVC decoder, no failure to decode HEIC is the
+		// file's fault.
+		return nil, "", 0, fmt.Errorf("govideo: %s: %w", path, noStillDecoder(format, err))
+	}
+	return nil, "", 0, fmt.Errorf("govideo: %s: %s", path, strings.TrimPrefix(err.Error(), "oscodec: "))
+}
+
+// heifCodec names the codec of the picture in a HEIF file by the brands the
+// file states: "avif" for AV1, else "heic".
+func heifCodec(data []byte) string {
+	if len(data) < 12 || string(data[4:8]) != "ftyp" {
+		return "heic"
+	}
+	end := min(len(data), 256)
+	if n := binary.BigEndian.Uint32(data); uint64(n) < uint64(end) {
+		end = int(n)
+	}
+	for i := 8; i+4 <= end; i += 4 {
+		if i == 12 {
+			continue // the version of the major brand
+		}
+		if b := string(data[i : i+4]); b == "avif" || b == "avis" {
+			return "avif"
+		}
+	}
+	return "heic"
+}
+
+// noStillDecoder is the error for a HEIC or AVIF still on a system that
+// cannot decode it, with what would make it able to.
+func noStillDecoder(format string, err error) *ErrCodecUnavailable {
+	e := &ErrCodecUnavailable{Codec: CodecID(format), Op: Decode}
+	name := map[string]string{"heic": "HEIC", "avif": "AVIF"}[format]
+	switch {
+	case runtime.GOOS == "windows" && oscodec.Load() != nil:
+		e.Reason = "Media Foundation could not be started"
+		e.Hint = "an N edition of Windows needs the Media Feature Pack"
+	case runtime.GOOS == "windows" && format == "heic":
+		e.Reason = "Windows decodes HEIC stills only with the HEIF Image Extensions and the HEVC Video Extensions"
+		e.Hint = "install both from the Microsoft Store"
+	case runtime.GOOS == "windows":
+		e.Reason = "Windows decodes AVIF stills only with the HEIF Image Extensions and the AV1 Video Extension"
+		e.Hint = "install both from the Microsoft Store"
+	case runtime.GOOS == "darwin":
+		e.Reason = "this version of macOS does not decode " + name + " stills"
+	default:
+		e.Reason = name + " stills are decoded by the operating system, and " + runtime.GOOS + " has no decoder for them"
+		e.Hint = "run on macOS or Windows, or convert the picture to JPEG or PNG"
+	}
+	if err != nil && (runtime.GOOS == "windows" || runtime.GOOS == "darwin") {
+		e.Reason += ": " + strings.TrimPrefix(err.Error(), "oscodec: ")
+	}
+	return e
 }

@@ -696,3 +696,24 @@ func TestDecodeFailures(t *testing.T) {
 		t.Error("a session that failed was reused")
 	}
 }
+
+// TestDecodeImageRefuses checks what the still decoder does with what is
+// not a picture: an error, on every platform, and nothing worse. (Pictures
+// are decoded in the tests of the root package, which can make a HEIC
+// file.)
+func TestDecodeImageRefuses(t *testing.T) {
+	for name, data := range map[string][]byte{
+		"nothing":    nil,
+		"text":       []byte("this is not a picture, and no decoder should take it for one"),
+		"brand only": []byte("\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic\x00\x00\x00\x08free"),
+		"zeros":      make([]byte, 4096),
+	} {
+		img, _, err := DecodeImage(data)
+		if err == nil || img != nil {
+			t.Errorf("%s: decoded to %v, err %v; want an error", name, img, err)
+		}
+		if Load() != nil && !errors.Is(err, ErrUnsupported) {
+			t.Errorf("%s: %v, want ErrUnsupported where there is no backend", name, err)
+		}
+	}
+}
