@@ -552,8 +552,9 @@ func (r *oggReader) next() (packet, error) {
 	if err != nil {
 		return packet{}, err
 	}
-	// The samples the header says to drop lie ahead of time zero, where they
-	// are cut; the end is cut by the stream's duration.
+	// The samples the header says to drop lie ahead of time zero (the
+	// stream drops them: audioStream.preSkip); the end is cut by the
+	// stream's duration.
 	pts := time.Duration(float64(before-int64(r.f.Header.PreSkip)) / native.OpusRate * 1e9)
 	return packet{pts: pts, data: data, sync: true}, nil
 }
@@ -592,6 +593,13 @@ type audioStream struct {
 	seeked bool
 	first  time.Duration
 	passed int64
+
+	// An Opus stream's header says how many sample frames at the start of
+	// its decode are not sound (the pre-skip). They are dropped, whatever
+	// time the first packet has, and the sound is placed after them: head
+	// is how many of them are still to come out of the decoder.
+	preSkip int64
+	head    int64
 }
 
 func audioDecoder(m *media, s *videoprobe.Stream) (codec.AudioDecoder, error) {
@@ -684,6 +692,11 @@ func openAudio(ctx context.Context, m *media, s *videoprobe.Stream, trim time.Du
 		return nil, err
 	}
 	a := &audioStream{rd: rd, dec: dec, skip: durToFrames(trim), codec: s.Codec, profile: s.Profile}
+	if s.Codec == "opus" {
+		if h, err := codechdr.ParseOpusHeader(m.config(s, "dOps")); err == nil {
+			a.preSkip = int64(h.PreSkip)
+		}
+	}
 	a.seek(ctx, m, s, trim)
 	return a, nil
 }
@@ -854,11 +867,24 @@ func (a *audioStream) read(dst []float32) (int, error) {
 				if a.seeked {
 					first = a.first
 				}
+				// The sound of an Opus stream starts after the samples its
+				// header says to drop. Most files give the first packet a
+				// time that far before zero; one that does not (a browser's
+				// recording that starts its sound a few milliseconds in)
+				// has silence up to there, not what the decoder makes while
+				// it settles.
+				first += time.Duration(a.preSkip) * time.Second / native.OpusRate
+				a.head = max(a.preSkip-a.passed, 0)
 				if lead := durToFrames(first); first > 0 {
 					a.lead(lead)
 				} else if first < 0 {
 					a.skip += durToFrames(-first)
 				}
+			}
+			if a.head > 0 && fr.Channels > 0 {
+				n := min(a.head, int64(fr.Frames()))
+				fr.Samples = fr.Samples[n*int64(fr.Channels):]
+				a.head -= n
 			}
 			if len(fr.Samples) == 0 {
 				// Nothing yet: a decoder may be a packet behind, and it
@@ -875,7 +901,7 @@ func (a *audioStream) read(dst []float32) (int, error) {
 				// After a seek the decoder's first sample is not the
 				// stream's: the resampler is told which it is, and says
 				// which output frame it will start with.
-				a.lead(a.rs.StartAt(a.passed))
+				a.lead(a.rs.StartAt(max(a.passed-a.preSkip, 0)))
 			}
 			out = a.rs.Process(process.ToStereo(fr.Samples, fr.Channels))
 		}

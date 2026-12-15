@@ -715,16 +715,23 @@ func TestOpusSources(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		args []string
+		lead int // samples of silence before the sound
 	}{
-		{"music.opus", append(src, "-c:a", "libopus", "-b:a", "64k")},
-		{"voice.opus", append(src, "-c:a", "libopus", "-application", "voip", "-b:a", "16k", "-ar", "16000")},
-		{"hybrid.opus", append(src, "-c:a", "libopus", "-application", "voip", "-b:a", "32k")},
-		{"short_frames.opus", append(src, "-c:a", "libopus", "-application", "lowdelay", "-frame_duration", "2.5", "-b:a", "96k")},
-		{"long_frames.opus", append(src, "-c:a", "libopus", "-application", "voip", "-frame_duration", "60", "-b:a", "16k", "-ar", "16000")},
-		{"tagged.ogg", append(src, "-c:a", "libopus", "-metadata", "title=a title", "-metadata", "artist=someone")},
-		{"opus.webm", append(src, "-c:a", "libopus", "-b:a", "48k")},
-		{"opus.mkv", append(src, "-c:a", "libopus", "-b:a", "48k")},
-		{"opus.mp4", append(src, "-c:a", "libopus", "-b:a", "48k")},
+		{name: "music.opus", args: append(src, "-c:a", "libopus", "-b:a", "64k")},
+		{name: "voice.opus", args: append(src, "-c:a", "libopus", "-application", "voip", "-b:a", "16k", "-ar", "16000")},
+		{name: "hybrid.opus", args: append(src, "-c:a", "libopus", "-application", "voip", "-b:a", "32k")},
+		{name: "short_frames.opus", args: append(src, "-c:a", "libopus", "-application", "lowdelay", "-frame_duration", "2.5", "-b:a", "96k")},
+		{name: "long_frames.opus", args: append(src, "-c:a", "libopus", "-application", "voip", "-frame_duration", "60", "-b:a", "16k", "-ar", "16000")},
+		{name: "tagged.ogg", args: append(src, "-c:a", "libopus", "-metadata", "title=a title", "-metadata", "artist=someone")},
+		{name: "opus.webm", args: append(src, "-c:a", "libopus", "-b:a", "48k")},
+		{name: "opus.mkv", args: append(src, "-c:a", "libopus", "-b:a", "48k")},
+		{name: "opus.mp4", args: append(src, "-c:a", "libopus", "-b:a", "48k")},
+		// A stream whose sound starts 6 ms into the file, as Firefox's
+		// recordings do: its first block has that time, and the 6.5 ms the
+		// header says to drop are dropped all the same, as ffmpeg drops
+		// them. Before the sound there is silence, not the 6 ms of the
+		// decoder settling that the block's time would leave in.
+		{name: "late.webm", args: append(append([]string{"-itsoffset", "0.006"}, src...), "-c:a", "libopus", "-b:a", "48k"), lead: 288},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := filepath.Join(dir, c.name)
@@ -764,11 +771,14 @@ func TestOpusSources(t *testing.T) {
 			tl := govideo.NewTimeline(govideo.Canvas{})
 			tl.AddClip(path, govideo.ClipOptions{})
 			clip := exportAudio(t, tl, filepath.Join(dir, c.name+".clip.wav"), mono)
-			if clip.frames() != len(want) {
-				t.Fatalf("the clip is %d samples long, the oracle's decode %d", clip.frames(), len(want))
+			if clip.frames() != c.lead+len(want) {
+				t.Fatalf("the clip is %d samples long, the oracle's decode %d after %d of silence", clip.frames(), len(want), c.lead)
 			}
-			if d := differs(clip, 0, 0, len(want)); d > tol {
+			if d := differs(clip, c.lead, 0, len(want)); d > tol {
 				t.Errorf("the clip differs from the oracle's decode by up to %.2e", d)
+			}
+			if l := clip.level(0, 0, c.lead); c.lead > 0 && l != 0 {
+				t.Errorf("sound before the stream's sound starts (level %.5f)", l)
 			}
 
 			// A cut: decoding starts a second ahead of it, at most.
@@ -777,7 +787,7 @@ func TestOpusSources(t *testing.T) {
 			cut := exportAudio(t, tl, filepath.Join(dir, c.name+".cut.wav"), mono)
 			if cut.frames() != 48000 {
 				t.Errorf("the trimmed clip is %d samples long, want 48000", cut.frames())
-			} else if d := differs(cut, 0, 120000, 48000); d > 1e-2 {
+			} else if d := differs(cut, 0, 120000-c.lead, 48000); d > 1e-2 {
 				t.Errorf("the trimmed clip differs from the oracle's decode by up to %.2e", d)
 			} else {
 				t.Logf("the trimmed clip differs from the oracle's decode by up to %.2e", d)
@@ -787,10 +797,10 @@ func TestOpusSources(t *testing.T) {
 			tl.AddGenerated(5*time.Second, govideo.GenerateOptions{})
 			tl.AddAudio(path, govideo.AudioOptions{Start: 250 * time.Millisecond})
 			added := exportAudio(t, tl, filepath.Join(dir, c.name+".added.wav"), mono)
-			if d := differs(added, 12000, 0, len(want)); d > tol {
+			if d := differs(added, 12000+c.lead, 0, len(want)); d > tol {
 				t.Errorf("the added audio differs from the oracle's decode by up to %.2e", d)
 			}
-			if l := added.level(0, 0, 12000) + added.level(0, 12000+len(want), added.frames()); l != 0 {
+			if l := added.level(0, 0, 12000+c.lead) + added.level(0, 12000+c.lead+len(want), added.frames()); l != 0 {
 				t.Errorf("sound before or after the added audio (level %.5f)", l)
 			}
 		})
