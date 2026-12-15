@@ -19,10 +19,11 @@ import (
 )
 
 // speechAndMusic is a second and a half of something like speech (a buzz
-// with a moving pitch, hiss, and pauses of a quarter of a second, which a
-// speech coder's voiced and unvoiced frames are for and which are long
-// enough for an encoder to stop sending) and then notes with sharp starts;
-// the channels differ.
+// with a moving pitch, hiss, and pauses of half a second, which a speech
+// coder's voiced and unvoiced frames are for and which are long enough for
+// any encoder to stop sending: a quarter of a second was for one build of
+// the reference encoder and not for another) and then notes with sharp
+// starts; the channels differ.
 func speechAndMusic(rate int) func(i, ch int) float64 {
 	music := musicLike(rate, 5)
 	hiss := musicLike(rate, 9)
@@ -31,7 +32,7 @@ func speechAndMusic(rate int) func(i, ch int) float64 {
 		if t >= 1.5 {
 			return music(i, ch)
 		}
-		word := math.Mod(t, 0.5)
+		word := math.Mod(t, 0.75)
 		switch {
 		case word < 0.2:
 			// A voiced sound: harmonics of a pitch that glides, louder in
