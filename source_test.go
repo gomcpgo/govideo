@@ -204,12 +204,16 @@ func TestAudioSeek(t *testing.T) {
 		// An Opus decoder that starts inside a stream comes to the samples
 		// of one that read all of it over the run-in, a second: to the same
 		// samples in all of these but the speech layer's 60 ms packets,
-		// where a tone that never pauses stays 0.006 off (opusRunIn).
+		// where a tone that never pauses stays off however long the run-in
+		// (opusRunIn): by 0.006 in the stream an arm64 encoder makes of it,
+		// and by 0.011 in the one the x86-64 encoder of the Intel macOS
+		// runner makes. That fixture is allowed 0.03; a stream placed one
+		// sample off would differ by 0.08 and 0.12 at the two late cuts.
 		{name: "voice.opus", args: append(tone, "-c:a", "libopus", "-application", "voip", "-b:a", "24k", "-ar", "16000"), tol: opusSeekTol},
 		{name: "music.opus", args: append(tone, "-c:a", "libopus", "-b:a", "96k"), tol: opusSeekTol},
 		{name: "hybrid.opus", args: append(tone, "-c:a", "libopus", "-application", "voip", "-b:a", "40k"), tol: opusSeekTol},
 		{name: "short_frames.opus", args: append(tone, "-c:a", "libopus", "-application", "lowdelay", "-frame_duration", "2.5", "-b:a", "128k"), tol: opusSeekTol},
-		{name: "long_frames.opus", args: append(tone, "-c:a", "libopus", "-application", "voip", "-frame_duration", "60", "-b:a", "20k", "-ar", "16000", "-ac", "1"), tol: opusSeekTol},
+		{name: "long_frames.opus", args: append(tone, "-c:a", "libopus", "-application", "voip", "-frame_duration", "60", "-b:a", "20k", "-ar", "16000", "-ac", "1"), tol: 3e-2},
 		{name: "opus.webm", args: append(tone, "-c:a", "libopus", "-b:a", "64k"), tol: opusSeekTol},
 		{name: "opus.mkv", args: append(append(picture, tone...), "-c:v", "mjpeg", "-c:a", "libopus", "-b:a", "64k"), tol: opusSeekTol},
 		{name: "opus.mp4", args: append(tone, "-c:a", "libopus", "-b:a", "64k"), tol: opusSeekTol},
