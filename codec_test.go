@@ -465,6 +465,69 @@ func TestDecodeOSCodecs(t *testing.T) {
 	}
 }
 
+// TestDecodeVP8 takes VP8 clips, which are decoded here on every platform,
+// through the export: every frame in its place, the sound beside it, and a
+// cut between key frames.
+func TestDecodeVP8(t *testing.T) {
+	oracle.Require(t)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "card.mov")
+	exportCard(t, src, 90, govideo.ExportOptions{Profile: govideo.ProfileIntermediate})
+
+	// MJPEG is full-range BT.601. A stream that states no matrix is read
+	// as BT.601 at this size, so one fixture is made so and states none.
+	tv709 := []string{"-vf", "scale=in_range=full:in_color_matrix=bt601:out_range=tv:out_color_matrix=bt709",
+		"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"}
+	tv601 := []string{"-vf", "scale=in_range=full:in_color_matrix=bt601:out_range=tv:out_color_matrix=bt601"}
+	vp8 := []string{"-c:v", "libvpx", "-b:v", "2M", "-g", "30", "-pix_fmt", "yuv420p"}
+	cat := func(parts ...[]string) (out []string) {
+		for _, p := range parts {
+			out = append(out, p...)
+		}
+		return out
+	}
+	fixtures := []struct {
+		name    string
+		args    []string
+		twoPass bool // for frames that are decoded and not shown
+	}{
+		{name: "vp8_opus.webm", args: cat(tv709, vp8, []string{"-c:a", "libopus"})},
+		{name: "vp8_untagged.webm", args: cat(tv601, vp8, []string{"-c:a", "libopus"})},
+		{name: "vp8_altref.webm", args: cat(tv709, vp8, []string{"-auto-alt-ref", "1", "-lag-in-frames", "16", "-c:a", "libopus"}), twoPass: true},
+		// What a browser writes: no index, no sizes, no duration.
+		{name: "vp8_live.webm", args: cat(tv709, vp8, []string{"-deadline", "realtime", "-c:a", "libopus", "-live", "1"})},
+		{name: "vp8_flac.mkv", args: cat(tv709, vp8, []string{"-c:a", "flac"})},
+	}
+	for _, fx := range fixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			in := filepath.Join(dir, fx.name)
+			args := cat([]string{"-i", src}, fx.args)
+			var err error
+			if fx.twoPass {
+				log := filepath.Join(dir, fx.name)
+				if err = oracle.TryFFmpeg(cat(args, []string{"-pass", "1", "-passlogfile", log, "-f", "null", "-"})...); err == nil {
+					args = cat(args, []string{"-pass", "2", "-passlogfile", log})
+				}
+			}
+			if err == nil {
+				err = oracle.TryFFmpeg(cat(args, []string{in})...)
+			}
+			if err != nil {
+				oracle.Missing(t, "the oracle cannot make this fixture: %v", err)
+			}
+			out := filepath.Join(dir, fx.name+".out.mov")
+			transcode(t, in, out, govideo.TimeRange{}, govideo.ExportOptions{Profile: govideo.ProfileIntermediate})
+			checkCard(t, out, 0, 90, 14)
+			checkBeeps(t, out, 12, 0, 1, 2)
+
+			cut := filepath.Join(dir, fx.name+".cut.mov")
+			transcode(t, in, cut, govideo.Range(1700*time.Millisecond, 2500*time.Millisecond),
+				govideo.ExportOptions{Profile: govideo.ProfileIntermediate})
+			checkCard(t, cut, 51, 24, 14)
+		})
+	}
+}
+
 // TestConcatMixedCodecs joins clips of different codecs, sizes and rates
 // into one H.264 + AAC file.
 func TestConcatMixedCodecs(t *testing.T) {
