@@ -112,7 +112,7 @@ func TestVP8AgainstFFmpeg(t *testing.T) {
 		{name: "smaller_than_a_macroblock", size: "6x10"},
 		{name: "wide", size: "1280x64"},
 		// Frames that are not shown, which later ones are predicted from.
-		{name: "altref", size: "320x240", args: []string{"-auto-alt-ref", "1", "-lag-in-frames", "16", "-arnr-maxframes", "7", "-arnr-strength", "5"}, hidden: true},
+		{name: "altref", size: "320x240", args: []string{"-auto-alt-ref", "1", "-lag-in-frames", "16"}, hidden: true},
 		// Eight partitions of coefficients.
 		{name: "partitions", size: "320x240", args: []string{"-slices", "8"}},
 		{name: "resilient", size: "320x240", args: []string{"-error-resilient", "1"}},
