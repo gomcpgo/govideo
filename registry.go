@@ -229,6 +229,8 @@ func init() {
 		CanDecode: true, MaxBitDepth: 16})
 	register(CodecInfo{ID: "vp8", Kind: Video, Backend: Native, PatentClass: RoyaltyFreeContested,
 		CanDecode: true, MaxBitDepth: 8, Chroma: []Chroma{Chroma420}})
+	register(CodecInfo{ID: "vp9", Kind: Video, Backend: Native, PatentClass: RoyaltyFreeContested,
+		CanDecode: true, Profiles: []string{"0"}, MaxBitDepth: 8, Chroma: []Chroma{Chroma420}})
 	// Patent-pooled codecs exist only where the operating system has them
 	// (SPEC §4.1, §6). 10-bit HEVC is decoded to 8 bits by the system.
 	if oscodec.Load() == nil {

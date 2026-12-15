@@ -1068,11 +1068,14 @@ func (c *videoDecoders) check(cfg oscodec.VideoConfig) error {
 }
 
 // open returns a decoder for the stream cfg describes: an idle one that can
-// take the stream over, else a new one. VP8 is decoded here and not by the
-// system.
+// take the stream over, else a new one. VP8 and VP9 are decoded here and
+// not by the system.
 func (c *videoDecoders) open(cfg oscodec.VideoConfig) (codec.VideoStreamDecoder, error) {
-	if cfg.Codec == "vp8" {
+	switch cfg.Codec {
+	case "vp8":
 		return native.NewVP8Decoder(cfg.Matrix), nil
+	case "vp9":
+		return native.NewVP9Decoder(cfg.Matrix), nil
 	}
 	for i := len(c.idle) - 1; i >= 0; i-- {
 		d := c.idle[i]
@@ -1153,6 +1156,11 @@ func openVideo(ctx context.Context, m *media, s *videoprobe.Stream, start, slack
 	if ci.ID == "mjpeg" {
 		v.intra = native.MJPEGDecoder{}
 		return v, nil
+	}
+	if ci.ID == "vp9" && s.Profile != "" && s.Profile != "Profile 0" {
+		// More than 8 bits a sample, or chroma at another size (SPEC §4.2).
+		return nil, fmt.Errorf("%s: %w", m.path, &ErrCodecUnavailable{Codec: ci.ID, Op: Decode,
+			Reason: "VP9 " + strings.ToLower(s.Profile) + " is not decoded, only profile 0 (8 bits, 4:2:0)"})
 	}
 	box := map[CodecID]string{"h264": "avcC", "hevc": "hvcC"}[ci.ID]
 	// The display size, not the coded size: the decoder applies the

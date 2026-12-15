@@ -213,6 +213,9 @@ func corpusVideo(t *testing.T, dir string) {
 				if len(ours) == 0 || len(ref) == 0 {
 					t.Fatalf("no frames to compare (%d exported, %d from the oracle)", len(ours), len(ref))
 				}
+				if oracleLostCount(t, len(ref), 3) {
+					return
+				}
 				last := min(len(ours), len(ref)) - 1
 				for _, n := range []int{0, last / 2, last} {
 					best := 0.0
@@ -309,6 +312,9 @@ func corpusVideo(t *testing.T, dir string) {
 			if len(ours) == 0 || len(ref) == 0 {
 				t.Fatalf("no frames to compare (%d exported, %d from the oracle)", len(ours), len(ref))
 			}
+			if oracleLostCount(t, len(ref), (cut + 1500*time.Millisecond).Seconds()) {
+				return
+			}
 			last := min(len(ours), len(ref)-off) - 1
 			if len(ref) <= off {
 				// The file was cut short before the trim: the picture holds
@@ -373,6 +379,23 @@ func corpusVideo(t *testing.T, dir string) {
 // shift of up to span samples either way that suits best, over the first two
 // seconds, and how many samples that was measured on: 0 when there are too
 // few.
+// oracleLostCount reports whether the oracle gave far more frames than the
+// seconds asked of it hold at 30 a second. It does for a stream whose
+// picture changes size on the way (a window resized while it is recorded):
+// ffmpeg then starts its filters anew at every change, and its count of
+// frames runs ahead of the time (367 frames for 3 s were seen). Frames
+// cannot be compared by their number then; the pictures of such streams
+// are held to the oracle's where they are decoded (native.TestVP8Files,
+// TestVP9Files).
+func oracleLostCount(t *testing.T, frames int, seconds float64) bool {
+	want := int(seconds * 30)
+	if frames <= want+want/10+2 {
+		return false
+	}
+	t.Logf("the oracle gives %d frames for %.1f s (%d expected): the stream's picture changes size, and the frames are not compared", frames, seconds, want)
+	return true
+}
+
 func correlate(ours, ref []float32, span int) (best float64, n int) {
 	n = min(len(ours), len(ref), 2*48000) - 2*span
 	if n < 4800 {
