@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"testing"
 	"time"
 )
@@ -173,6 +174,43 @@ func TestFLAC(t *testing.T) {
 	}
 }
 
+// oggSeed is a small Ogg file with an Opus stream: a header (two channels,
+// 312 samples to drop), a comment header with a title, and two pages of
+// three packets of 20 ms each, the last page ending 100 samples short of its
+// packets.
+func oggSeed() []byte {
+	b, _ := hex.DecodeString("4f6767530002000000000000000007000000000000009ff645aa01134f707573486561640102380180bb00000000004f6767530000000000000000000007000000010000000c836ec201254f707573546167730400000074657374010000000d0000005449544c453d61207469746c654f6767530000400b0000000000000700000002000000c3dc42be03040404fc010101fc020202fc0303034f67675300041c160000000000000700000003000000d856ff0903040404fc040404fc050505fc060606")
+	return b
+}
+
+func TestOgg(t *testing.T) {
+	seed := oggSeed()
+	info, err := Probe(context.Background(), bytes.NewReader(seed), int64(len(seed)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Six packets of 960 samples, less the 100 the last page cuts and the
+	// 312 dropped from the start.
+	want := 111416667 * time.Nanosecond // 5348 samples at 48 kHz
+	if info.Format != "ogg" || len(info.Streams) != 1 || info.Duration != want || info.StartTime != 0 || info.Tags["title"] != "a title" {
+		t.Fatalf("format %q, %d streams, duration %v (want %v), tags %q", info.Format, len(info.Streams), info.Duration, want, info.Tags)
+	}
+	a := info.Streams[0]
+	if a.Kind != Audio || a.Codec != "opus" || a.Duration != want || !a.Default ||
+		a.Audio.SampleRate != 48000 || a.Audio.Channels != 2 || a.Audio.ChannelLayout != "stereo" || a.TimeBase != (Rational{1, 48000}) {
+		t.Errorf("audio: %+v %+v", a, a.Audio)
+	}
+	if _, err := info.JSON(); err != nil {
+		t.Errorf("JSON: %v", err)
+	}
+	// An Ogg file whose stream is not Opus is a format that is not read.
+	other := bytes.Replace(seed, []byte("OpusHead"), []byte("\x01vorbis\x00"), 1)
+	var uf *UnsupportedFormatError
+	if _, err := Probe(context.Background(), bytes.NewReader(other), int64(len(other))); !errors.As(err, &uf) || uf.Format != "ogg" {
+		t.Errorf("an Ogg file with no Opus stream: %v", err)
+	}
+}
+
 // FuzzProbe feeds arbitrary bytes through container sniffing, parsing and
 // JSON rendering. Seeds for each container come from the corpus directory
 // and the container packages' own fuzz targets.
@@ -183,6 +221,7 @@ func FuzzProbe(f *testing.F) {
 	f.Add(aviSeed())
 	f.Add(mp3Seed())
 	f.Add(flacSeed())
+	f.Add(oggSeed())
 	f.Fuzz(func(t *testing.T, data []byte) {
 		info, err := Probe(context.Background(), bytes.NewReader(data), int64(len(data)))
 		if err != nil {

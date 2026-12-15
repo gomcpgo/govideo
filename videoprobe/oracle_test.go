@@ -117,6 +117,10 @@ var fixtures = []fixture{
 	{name: "stereo.flac", args: cat(lavfi("", "sine=f=440:d=3:r=44100"), []string{"-c:a", "flac", "-ac", "2", "-metadata", "title=a title"})},
 	{name: "s24_51.flac", args: cat(lavfi("", "sine=f=440:d=2:r=96000"), []string{"-c:a", "flac", "-sample_fmt", "s32", "-ac", "6"})},
 	{name: "small_blocks.flac", args: cat(lavfi("", "sine=f=440:d=2:r=8000"), []string{"-c:a", "flac", "-frame_size", "256"})},
+	{name: "voice.opus", args: cat(lavfi("", "sine=f=440:d=2:r=16000"), []string{"-c:a", "libopus", "-application", "voip", "-b:a", "16k"})},
+	{name: "stereo.opus", args: cat(lavfi("", "sine=f=440:d=3:r=44100"), []string{"-c:a", "libopus", "-ac", "2", "-metadata", "title=a title"})},
+	{name: "51.opus", args: cat(lavfi("", asrc), []string{"-c:a", "libopus", "-ac", "6", "-mapping_family", "1"})},
+	{name: "short_frames.ogg", args: cat(lavfi("", asrc), []string{"-c:a", "libopus", "-frame_duration", "2.5", "-application", "lowdelay"})},
 	{name: "layer2.mp2", args: cat(lavfi("", asrc), []string{"-c:a", "mp2", "-b:a", "128k", "-ac", "2"})},
 	{name: "prores.mov", args: cat(lavfi(vsrc, ""), []string{"-c:v", "prores_videotoolbox", "-profile:v", "hq"}), opt: true},
 }

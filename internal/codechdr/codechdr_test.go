@@ -3,6 +3,7 @@ package codechdr
 import (
 	"encoding/hex"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -228,6 +229,7 @@ var parsers = []parser{
 	{"AudioSpecificConfig", aud(ParseAudioSpecificConfig), []string{seedASCLC, seedASCLC51, seedASCHE, seedASCHEv2, seedASCHEExplicit}},
 	{"OpusHead", aud(ParseOpusHead), []string{seedOpusHead, seedOpusHead51}},
 	{"DOps", aud(ParseDOps), []string{seedDOps, seedDOps51}},
+	{"OpusHeader", func(b []byte) error { _, err := ParseOpusHeader(b); return err }, []string{seedOpusHead, seedOpusHead51, seedDOps, seedDOps51}},
 	{"FLACStreamInfo", aud(ParseFLACStreamInfo), []string{seedFLAC, seedDFLA, seedFLAC[16:]}},
 	{"MPEGAudioHeader", aud(ParseMPEGAudioHeader), []string{seedMP3}},
 	{"FLACFrameHeader", func(b []byte) error {
@@ -260,6 +262,102 @@ func TestSeedsParse(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestOpusHeader checks what a decoder is set up with from each form of the
+// header, and what is refused.
+func TestOpusHeader(t *testing.T) {
+	for _, c := range []struct {
+		name, hex string
+		want      OpusHeader
+	}{
+		{"OpusHead", seedOpusHead, OpusHeader{Channels: 2, PreSkip: 312, Streams: 1, Coupled: 1, Mapping: []byte{0, 1}}},
+		{"OpusHead mono with a gain", "4f707573486561640101000080bb000000fe00",
+			OpusHeader{Channels: 1, GainQ8: -512, Streams: 1, Mapping: []byte{0}}},
+		{"OpusHead 5.1", seedOpusHead51, OpusHeader{Channels: 6, PreSkip: 312, Family: 1, Streams: 4, Coupled: 2, Mapping: []byte{0, 4, 1, 2, 3, 5}}},
+		{"dOps", seedDOps, OpusHeader{Channels: 2, PreSkip: 312, Streams: 1, Coupled: 1, Mapping: []byte{0, 1}}},
+		{"dOps 5.1", seedDOps51, OpusHeader{Channels: 6, PreSkip: 312, Family: 1, Streams: 4, Coupled: 2, Mapping: []byte{0, 4, 1, 2, 3, 5}}},
+	} {
+		h, err := ParseOpusHeader(unhex(t, c.hex))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if !reflect.DeepEqual(*h, c.want) {
+			t.Errorf("%s: %+v, want %+v", c.name, *h, c.want)
+		}
+	}
+	// The gain of a dOps box is big-endian, at another place.
+	if h, err := ParseOpusHeader(unhex(t, "000101380000bb80010000")); err != nil || h.GainQ8 != 256 || h.PreSkip != 312 {
+		t.Errorf("dOps with a gain: %+v, %v", h, err)
+	}
+	for name, hex := range map[string]string{
+		"no channels":                       "4f707573486561640100380180bb0000000000",
+		"three channels in family 0":        "4f707573486561640103380180bb0000000000",
+		"a later version":                   "4f707573486561641102380180bb0000000000",
+		"family 1 without its table":        "4f707573486561640106380180bb0000000001",
+		"a table cut short":                 "4f707573486561640106380180bb000000000104020004",
+		"no streams":                        "4f707573486561640102380180bb000000000100000001",
+		"more coupled streams than streams": "4f707573486561640102380180bb000000000101020001",
+		"a channel of a stream not there":   "4f707573486561640102380180bb000000000101010002",
+		"OpusHead cut short":                "4f7075734865616401023801",
+		"dOps of a later version":           "010201380000bb80000000",
+	} {
+		if h, err := ParseOpusHeader(unhex(t, hex)); err == nil {
+			t.Errorf("%s: accepted as %+v", name, h)
+		}
+	}
+	// A channel may be mapped to none: silence.
+	if h, err := ParseOpusHeader(unhex(t, "4f707573486561640103380180bb000000000101010001ff")); err != nil || h.Mapping[2] != 255 {
+		t.Errorf("a silent channel: %+v, %v", h, err)
+	}
+}
+
+// TestOpusPacketSamples goes through every first byte a packet can have:
+// the length of a frame is one of nine, by the frame's mode, and a packet
+// holds one frame, two, or as many as its second byte says, up to 120 ms.
+func TestOpusPacketSamples(t *testing.T) {
+	// For each of the 32 configurations, the frame's length in samples.
+	silk, hybrid, celt := []int{480, 960, 1920, 2880}, []int{480, 960}, []int{120, 240, 480, 960}
+	for toc := 0; toc < 256; toc++ {
+		config := toc >> 3
+		var frame int
+		switch {
+		case config < 12:
+			frame = silk[config%4]
+		case config < 16:
+			frame = hybrid[config%2]
+		default:
+			frame = celt[config%4]
+		}
+		if got := OpusFrameSamples(byte(toc)); got != frame {
+			t.Fatalf("first byte %#02x: a frame of %d samples, want %d", toc, got, frame)
+		}
+		switch toc & 3 {
+		case 0, 1, 2:
+			want := frame
+			if toc&3 != 0 {
+				want *= 2
+			}
+			if got, ok := OpusPacketSamples([]byte{byte(toc)}); !ok || got != want {
+				t.Fatalf("first byte %#02x: %d samples (%v), want %d", toc, got, ok, want)
+			}
+		case 3:
+			if _, ok := OpusPacketSamples([]byte{byte(toc)}); ok {
+				t.Fatalf("first byte %#02x: a packet with no count of frames was measured", toc)
+			}
+			for count := 0; count < 64; count++ {
+				// The top two bits of the second byte say other things.
+				got, ok := OpusPacketSamples([]byte{byte(toc), byte(count) | 0xc0})
+				if valid := count > 0 && count*frame <= 5760; ok != valid || valid && got != count*frame {
+					t.Fatalf("first byte %#02x, %d frames: %d samples (%v)", toc, count, got, ok)
+				}
+			}
+		}
+	}
+	if _, ok := OpusPacketSamples(nil); ok {
+		t.Error("an empty packet was measured")
 	}
 }
 
@@ -309,6 +407,7 @@ func FuzzESDS(f *testing.F)                { fuzz(f, "ESDS") }
 func FuzzAudioSpecificConfig(f *testing.F) { fuzz(f, "AudioSpecificConfig") }
 func FuzzOpusHead(f *testing.F)            { fuzz(f, "OpusHead") }
 func FuzzDOps(f *testing.F)                { fuzz(f, "DOps") }
+func FuzzOpusHeader(f *testing.F)          { fuzz(f, "OpusHeader") }
 func FuzzFLACStreamInfo(f *testing.F)      { fuzz(f, "FLACStreamInfo") }
 func FuzzMPEGAudioHeader(f *testing.F)     { fuzz(f, "MPEGAudioHeader") }
 func FuzzFLACFrameHeader(f *testing.F)     { fuzz(f, "FLACFrameHeader") }

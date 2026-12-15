@@ -99,36 +99,40 @@ type page struct {
 
 // readPage reads the page at pos into buf, which holds at least maxPageSize
 // bytes, and checks its checksum. ok is false if no whole, sound page starts
-// there.
+// there. The header is read first, which says how long the page is, so that
+// no more of the file is read than the page.
 func readPage(r io.ReaderAt, pos, size int64, buf []byte) (p page, ok bool) {
 	if pos < 0 || pos+pageHeaderSize > size {
 		return p, false
 	}
-	n := int(min(int64(maxPageSize), size-pos))
-	if got, err := r.ReadAt(buf[:n], pos); got < n && (err == nil || got < pageHeaderSize) {
-		return p, false
-	} else if got < n {
-		n = got
-	}
-	b := buf[:n]
-	if string(b[:4]) != "OggS" || b[4] != 0 {
+	n := int(min(int64(pageHeaderSize+255), size-pos))
+	if got, _ := r.ReadAt(buf[:n], pos); got < n {
 		return p, false
 	}
-	segs := int(b[26])
+	if string(buf[:4]) != "OggS" || buf[4] != 0 {
+		return p, false
+	}
+	segs := int(buf[26])
 	if n < pageHeaderSize+segs {
 		return p, false
 	}
 	dataLen := 0
-	for _, l := range b[pageHeaderSize : pageHeaderSize+segs] {
+	for _, l := range buf[pageHeaderSize : pageHeaderSize+segs] {
 		dataLen += int(l)
 	}
 	total := pageHeaderSize + segs + dataLen
-	if n < total {
+	if int64(total) > size-pos {
 		return p, false
 	}
+	if total > n {
+		if got, _ := r.ReadAt(buf[n:total], pos+int64(n)); got < total-n {
+			return p, false
+		}
+	}
+	b := buf[:total]
 	// The checksum is taken with its own field as zeros.
 	var crc uint32
-	for i, c := range b[:total] {
+	for i, c := range b {
 		if i >= 22 && i < 26 {
 			c = 0
 		}
@@ -143,8 +147,12 @@ func readPage(r io.ReaderAt, pos, size int64, buf []byte) (p page, ok bool) {
 }
 
 // findPage returns the first sound page that starts at or after pos and
-// before limit.
+// before limit. A page that starts at pos itself, as the one after a page
+// does, costs no search.
 func findPage(r io.ReaderAt, pos, limit, size int64, buf []byte) (page, bool) {
+	if p, ok := readPage(r, pos, size, buf); ok && pos < limit {
+		return p, true
+	}
 	var win [4096]byte
 	for pos < limit {
 		n, _ := r.ReadAt(win[:min(int64(len(win)), size-pos)], pos)
@@ -317,11 +325,9 @@ func (f *File) NewReader(r io.ReaderAt) *Reader {
 // bytes that are no page, are passed over.
 func (rd *Reader) nextPage() bool {
 	for rd.pos < rd.end {
-		p, ok := readPage(rd.r, rd.pos, rd.f.size, rd.buf)
+		p, ok := findPage(rd.r, rd.pos, rd.end, rd.f.size, rd.buf)
 		if !ok {
-			if p, ok = findPage(rd.r, rd.pos+1, rd.end, rd.f.size, rd.buf); !ok {
-				break
-			}
+			break
 		}
 		rd.pos = p.pos + int64(p.size)
 		if p.serial != rd.f.serial {

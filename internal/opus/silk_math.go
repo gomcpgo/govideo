@@ -144,12 +144,6 @@ func inverse32varQ(b int32, q int32) int32 {
 	return 0
 }
 
-// lin2log is 128 times the logarithm to base 2 of a positive number.
-func lin2log(in int32) int32 {
-	lz, fracQ7 := clzFrac(in)
-	return smlawb(fracQ7, fracQ7*(128-fracQ7), 179) + (31-lz)<<7
-}
-
 // log2lin is two to the power of a 128th of its argument.
 func log2lin(inLogQ7 int32) int32 {
 	if inLogQ7 < 0 {

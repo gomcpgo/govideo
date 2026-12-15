@@ -8,4 +8,4 @@ You are responsible for any patent licences your product requires. This notice i
 
 ## What is in this version
 
-Of the codecs listed above, this version implements Motion JPEG (through the Go standard library), LPCM, an MP3 decoder, and a FLAC encoder and decoder. The `videoprobe` package additionally parses the *configuration headers* of H.264, HEVC, AV1, VP8, VP9, AAC and Opus to report stream metadata. That is metadata parsing only: no audio or video of those formats is decoded or encoded.
+Of the codecs listed above, this version implements Motion JPEG (through the Go standard library), LPCM, an MP3 decoder, a FLAC encoder and decoder, and an Opus decoder. The Opus decoder is adapted from the reference implementation of RFC 6716; the royalty-free patent licences that Xiph.Org, Microsoft and Broadcom grant for Opus are named in [NOTICE](NOTICE), and the claims third parties make against Opus are the ones this notice speaks of above. The `videoprobe` package additionally parses the *configuration headers* of H.264, HEVC, AV1, VP8, VP9 and AAC to report stream metadata. That is metadata parsing only: no audio or video of those formats is decoded or encoded.

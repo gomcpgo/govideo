@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -222,6 +224,194 @@ func TestOpusAgainstFFmpeg(t *testing.T) {
 			if worst > tol {
 				t.Errorf("differs from the reference decoder by up to %.3g of full scale", worst)
 			}
+		})
+	}
+}
+
+// opusHead returns an identification header: family 0 for one or two
+// channels, else the family and the table given.
+func opusHead(channels, gainQ8, family int, table ...byte) []byte {
+	h := append([]byte("OpusHead"), 1, byte(channels), 0x38, 0x01, 0x80, 0xbb, 0, 0, byte(gainQ8), byte(gainQ8>>8), byte(family))
+	return append(h, table...)
+}
+
+// TestOpusDecoder checks, with no encoder at hand, what the decoder does
+// with a header (the layouts it takes and refuses, the gain, the order of
+// the channels of a surround stream) and with packets that are not valid.
+// The sound is what the music layer makes of bytes that no encoder wrote:
+// noise, which is all these checks need.
+func TestOpusDecoder(t *testing.T) {
+	noise := []byte{0x9b, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78, 0x87, 0x96, 0xa5}
+	level := func(pcm []float32, channels, ch int) (l float64) {
+		for i := ch; i < len(pcm); i += channels {
+			l = max(l, math.Abs(float64(pcm[i])))
+		}
+		return l
+	}
+	t.Run("headers", func(t *testing.T) {
+		for name, head := range map[string][]byte{
+			"mono":   opusHead(1, 0, 0),
+			"stereo": opusHead(2, 0, 0),
+			"5.1":    opusHead(6, 0, 1, 4, 2, 0, 4, 1, 2, 3, 5),
+			"7.1":    opusHead(8, 0, 1, 5, 3, 0, 6, 1, 2, 3, 4, 5, 7),
+			"dOps":   {0, 2, 0x01, 0x38, 0, 0, 0xbb, 0x80, 0, 0, 0},
+		} {
+			if _, err := NewOpusDecoder(head); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		for name, head := range map[string][]byte{
+			"ambisonics":                opusHead(4, 0, 2, 4, 0, 0, 1, 2, 3),
+			"channels with no meaning":  opusHead(3, 0, 255, 3, 0, 0, 1, 2),
+			"nine channels of surround": opusHead(9, 0, 1, 9, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8),
+		} {
+			if _, err := NewOpusDecoder(head); !errors.Is(err, ErrOpusLayout) {
+				t.Errorf("%s: %v, want ErrOpusLayout", name, err)
+			}
+		}
+		for name, head := range map[string][]byte{"nothing": nil, "cut short": opusHead(2, 0, 0)[:12], "no channels": opusHead(0, 0, 0)} {
+			if _, err := NewOpusDecoder(head); err == nil || errors.Is(err, ErrOpusLayout) {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+	})
+	t.Run("gain", func(t *testing.T) {
+		packet := append([]byte{0xf8}, noise...)
+		plain, _ := NewOpusDecoder(opusHead(1, 0, 0))
+		louder, _ := NewOpusDecoder(opusHead(1, 1541, 0))  // 6.02 dB: twice
+		softer, _ := NewOpusDecoder(opusHead(1, -5120, 0)) // -20 dB: a tenth
+		a, err := plain.Decode(packet)
+		if err != nil || a.SampleRate != 48000 || a.Channels != 1 || len(a.Samples) != 960 {
+			t.Fatalf("%+v, %v", a, err)
+		}
+		if l := level(a.Samples, 1, 0); l < 1e-4 {
+			t.Fatalf("the packet decodes to a level of %g: not a sound to measure a gain on", l)
+		}
+		b, _ := louder.Decode(packet)
+		c, _ := softer.Decode(packet)
+		for i, v := range a.Samples {
+			if math.Abs(float64(b.Samples[i]-2*v)) > 1e-3*math.Abs(float64(v))+1e-9 || math.Abs(float64(c.Samples[i]-0.1*v)) > 1e-3*math.Abs(float64(v))+1e-9 {
+				t.Fatalf("sample %d: %g, with 6.02 dB %g, with -20 dB %g", i, v, b.Samples[i], c.Samples[i])
+			}
+		}
+	})
+	t.Run("surround order", func(t *testing.T) {
+		// A 5.1 stream is four streams: front left and right, back left and
+		// right, the centre, the bass. Its channels are in the order front
+		// left, centre, front right, back left, back right, bass; they must
+		// come out as front left, front right, centre, bass, back left, back
+		// right.
+		quiet := func(stereo bool) []byte {
+			if stereo {
+				return []byte{0xfc, 0xff, 0xff}
+			}
+			return []byte{0xf8, 0xff, 0xff}
+		}
+		sound := func(stereo bool) []byte {
+			if stereo {
+				return append([]byte{0xfc}, noise...)
+			}
+			return append([]byte{0xf8}, noise...)
+		}
+		for loud, want := range [][]int{{0, 1}, {4, 5}, {2}, {3}} {
+			var packet []byte
+			for s := 0; s < 4; s++ {
+				p := quiet(s < 2)
+				if s == loud {
+					p = sound(s < 2)
+				}
+				if s < 3 {
+					// Every stream but the last states its length.
+					p = append([]byte{p[0], byte(len(p) - 1)}, p[1:]...)
+				}
+				packet = append(packet, p...)
+			}
+			dec, err := NewOpusDecoder(opusHead(6, 0, 1, 4, 2, 0, 4, 1, 2, 3, 5))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fr, err := dec.Decode(packet)
+			if err != nil || fr.Channels != 6 || len(fr.Samples) != 6*960 {
+				t.Fatalf("stream %d: %v", loud, err)
+			}
+			for ch := 0; ch < 6; ch++ {
+				heard := level(fr.Samples, 6, ch) > 1e-4
+				if heard != slices.Contains(want, ch) {
+					t.Errorf("sound in stream %d: channel %d heard: %v; want sound in channels %v only", loud, ch, heard, want)
+				}
+			}
+		}
+	})
+	t.Run("packets", func(t *testing.T) {
+		dec, _ := NewOpusDecoder(opusHead(2, 0, 0))
+		for name, packet := range map[string][]byte{"nothing": nil, "no count of frames": {0xfb}, "no frames": {0xfb, 0}, "more than 120 ms": {0xfb, 7}} {
+			if fr, err := dec.Decode(packet); err == nil {
+				t.Errorf("%s: decoded to %d samples", name, len(fr.Samples))
+			}
+		}
+		// A packet that starts as one of two frames of 20 ms and is not one
+		// (its bytes do not divide in two): silence of that length.
+		fr, err := dec.Decode(append([]byte{0xf9}, noise[:7]...))
+		if err != nil || len(fr.Samples) != 2*1920 || level(fr.Samples, 1, 0) != 0 {
+			t.Errorf("a packet that is not valid: %d samples, %v", len(fr.Samples), err)
+		}
+		// And the decoder goes on.
+		if fr, err := dec.Decode(append([]byte{0xfc}, noise...)); err != nil || len(fr.Samples) != 1920 || level(fr.Samples, 1, 0) < 1e-4 {
+			t.Errorf("the packet after it: %v", err)
+		}
+	})
+}
+
+// BenchmarkOpusDecode times the decoding of a second of sound in each
+// layer.
+func BenchmarkOpusDecode(b *testing.B) {
+	dir := b.TempDir()
+	for _, c := range []struct {
+		name     string
+		rate     int
+		channels int
+		args     []string
+	}{
+		{"music_stereo_128k", 48000, 2, []string{"-application", "audio", "-b:a", "128k"}},
+		{"speech_mono_20k", 16000, 1, []string{"-application", "voip", "-b:a", "20k"}},
+		{"hybrid_stereo_48k", 48000, 2, []string{"-application", "voip", "-b:a", "48k"}},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			path := opusFixture(b, dir, c.name, c.rate, c.channels, "", 3, c.args...)
+			file, err := os.Open(path)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer file.Close()
+			st, _ := file.Stat()
+			f, err := ogg.Open(context.Background(), file, st.Size())
+			if err != nil {
+				b.Fatal(err)
+			}
+			var packets [][]byte
+			rd := f.NewReader(file)
+			for {
+				data, _, err := rd.Next()
+				if err != nil {
+					break
+				}
+				packets = append(packets, append([]byte(nil), data...))
+			}
+			dec, _ := NewOpusDecoder(f.Head)
+			b.ResetTimer()
+			samples := 0
+			for i := 0; i < b.N; i++ {
+				for _, p := range packets {
+					fr, err := dec.Decode(p)
+					if err != nil {
+						b.Fatal(err)
+					}
+					samples += len(fr.Samples) / c.channels
+				}
+			}
+			seconds := float64(samples) / 48000
+			b.ReportMetric(1000*b.Elapsed().Seconds()/seconds, "ms/s")
+			b.ReportMetric(seconds/b.Elapsed().Seconds(), "x-real-time")
 		})
 	}
 }
