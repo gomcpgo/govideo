@@ -78,7 +78,10 @@ func vp8Fixture(t testing.TB, dir, name, size string, twoPass bool, args ...stri
 	t.Helper()
 	oracle.Require(t)
 	out := filepath.Join(dir, name+".webm")
-	cmd := []string{"-f", "lavfi", "-i", "testsrc2=size=" + size + ":rate=30", "-frames:v", "45", "-pix_fmt", "yuv420p", "-c:v", "libvpx", "-b:v", "400k"}
+	// The source has its length: an encoder stopped by a count of frames
+	// was seen to leave the log of its first pass without its end (libvpx
+	// 1.14 on a Linux arm64 runner).
+	cmd := []string{"-f", "lavfi", "-i", "testsrc2=size=" + size + ":rate=30:duration=1.5", "-pix_fmt", "yuv420p", "-c:v", "libvpx", "-b:v", "400k"}
 	cmd = append(cmd, args...)
 	var err error
 	if twoPass {
