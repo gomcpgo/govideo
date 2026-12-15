@@ -1068,8 +1068,12 @@ func (c *videoDecoders) check(cfg oscodec.VideoConfig) error {
 }
 
 // open returns a decoder for the stream cfg describes: an idle one that can
-// take the stream over, else a new one.
+// take the stream over, else a new one. VP8 is decoded here and not by the
+// system.
 func (c *videoDecoders) open(cfg oscodec.VideoConfig) (codec.VideoStreamDecoder, error) {
+	if cfg.Codec == "vp8" {
+		return native.NewVP8Decoder(cfg.Matrix), nil
+	}
 	for i := len(c.idle) - 1; i >= 0; i-- {
 		d := c.idle[i]
 		if r, ok := d.(oscodec.Restarter); ok && r.Restart(cfg) {
