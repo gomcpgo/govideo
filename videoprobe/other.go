@@ -11,6 +11,7 @@ import (
 	"github.com/gomcpgo/govideo/internal/container/flac"
 	"github.com/gomcpgo/govideo/internal/container/matroska"
 	"github.com/gomcpgo/govideo/internal/container/mp3"
+	"github.com/gomcpgo/govideo/internal/container/ogg"
 	"github.com/gomcpgo/govideo/internal/container/wav"
 )
 
@@ -55,6 +56,12 @@ func fromMatroska(f *matroska.File) *Info {
 		}
 		if t.HasTimestamps {
 			s.StartTime = t.FirstTimestamp
+		}
+		if t.Length > 0 {
+			// An Opus track says exactly how long its sound is; the file's
+			// duration counts the delay at its start and the padding at its
+			// end in.
+			s.Duration = t.Length
 		}
 		if d := f.Duration.Seconds(); d > 0 {
 			s.BitRate = int64(float64(t.TotalBytes) * 8 / d)
@@ -246,6 +253,26 @@ func fromFLAC(f *flac.File) *Info {
 		s.BitRate = int64(float64(f.DataSize) * 8 / d)
 	}
 	info := &Info{Format: "flac", Duration: s.Duration, Tags: map[string]string{}, Streams: []Stream{s}}
+	for k, v := range f.Tags {
+		info.Tags[k] = v
+	}
+	return info
+}
+
+// fromOgg describes the Opus stream of an Ogg file. Its sound starts at time
+// zero: the samples the header says to drop are not part of it.
+func fromOgg(f *ogg.File) *Info {
+	s := Stream{
+		Kind: Audio, Codec: "opus", TimeBase: Rational{1, 48000}, Default: true, Duration: ticks(f.Samples, 48000),
+		Audio: &AudioInfo{SampleRate: 48000, Channels: f.Header.Channels},
+	}
+	if a, err := codechdr.ParseOpusHead(f.Head); err == nil {
+		applyAudio(&s, a)
+	}
+	if d := s.Duration.Seconds(); d > 0 {
+		s.BitRate = int64(float64(f.DataSize) * 8 / d)
+	}
+	info := &Info{Format: "ogg", Duration: s.Duration, Tags: map[string]string{}, Streams: []Stream{s}}
 	for k, v := range f.Tags {
 		info.Tags[k] = v
 	}

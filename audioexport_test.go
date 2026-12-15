@@ -699,6 +699,104 @@ func TestFLACSources(t *testing.T) {
 	}
 }
 
+// TestOpusSources takes Opus in Ogg, WebM, Matroska and MP4 files through
+// ExportAudio as a clip, as a trimmed clip and as added audio, and holds it
+// against the reference decoder's decode of each file (libopus, through
+// ffmpeg): the same samples, as many, from the first, which the samples a
+// header says to drop and the end a file cuts off both have to be right for.
+// The source is mono at 48 kHz, so nothing is resampled or mixed on the way.
+func TestOpusSources(t *testing.T) {
+	oracle.Require(t)
+	if out, _, err := oracle.Run("ffmpeg", "-hide_banner", "-decoders"); err != nil || !bytes.Contains(out, []byte(" libopus ")) {
+		oracle.Missing(t, "ffmpeg has no libopus decoder")
+	}
+	dir := t.TempDir()
+	src := []string{"-f", "lavfi", "-i", `aevalsrc=0.4*sin(2*PI*(300+200*t)*t)*lt(mod(t\,0.5)\,0.35):d=4:s=48000`}
+	for _, c := range []struct {
+		name string
+		args []string
+	}{
+		{"music.opus", append(src, "-c:a", "libopus", "-b:a", "64k")},
+		{"voice.opus", append(src, "-c:a", "libopus", "-application", "voip", "-b:a", "16k", "-ar", "16000")},
+		{"hybrid.opus", append(src, "-c:a", "libopus", "-application", "voip", "-b:a", "32k")},
+		{"short_frames.opus", append(src, "-c:a", "libopus", "-application", "lowdelay", "-frame_duration", "2.5", "-b:a", "96k")},
+		{"long_frames.opus", append(src, "-c:a", "libopus", "-application", "voip", "-frame_duration", "60", "-b:a", "16k", "-ar", "16000")},
+		{"tagged.ogg", append(src, "-c:a", "libopus", "-metadata", "title=a title", "-metadata", "artist=someone")},
+		{"opus.webm", append(src, "-c:a", "libopus", "-b:a", "48k")},
+		{"opus.mkv", append(src, "-c:a", "libopus", "-b:a", "48k")},
+		{"opus.mp4", append(src, "-c:a", "libopus", "-b:a", "48k")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(dir, c.name)
+			if err := oracle.TryFFmpeg(append(append([]string(nil), c.args...), path)...); err != nil {
+				oracle.Missing(t, "the oracle cannot make this fixture: %v", err)
+			}
+			raw := oracle.FFmpegOutput(t, "-c:a", "libopus", "-request_sample_fmt", "flt", "-i", path, "-map", "0:a:0", "-f", "f32le", "-")
+			want := make([]float32, len(raw)/4)
+			for i := range want {
+				want[i] = math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4:]))
+			}
+			if strings.HasSuffix(c.name, ".mp4") && len(want) > 4*48000 {
+				// ffmpeg decodes the last packet of an MP4 file whole, where
+				// the index gives it the length the sound ends at.
+				t.Logf("the oracle decodes %d samples past the end the file states", len(want)-4*48000)
+				want = want[:4*48000]
+			}
+			if len(want) != 4*48000 {
+				t.Fatalf("the oracle decodes %d samples of a 4 s file", len(want))
+			}
+			mono := govideo.AudioExportOptions{SampleRate: 48000, Channels: 1}
+			differs := func(got pcmFile, at, from, n int) float64 {
+				if at+n > got.frames() || from+n > len(want) {
+					t.Fatalf("%d samples from %d of %d, against %d from %d of the oracle's %d", n, at, got.frames(), n, from, len(want))
+				}
+				worst := 0.0
+				for i := 0; i < n; i++ {
+					worst = math.Max(worst, math.Abs(got.s[at+i]-float64(want[from+i])))
+				}
+				return worst
+			}
+			// Half a step of the 16-bit WAVE file, the 32767 to 32768 that
+			// its full scale is short of the decoder's, and the rounding of
+			// the decoder's arithmetic.
+			const tol = 5e-5
+
+			tl := govideo.NewTimeline(govideo.Canvas{})
+			tl.AddClip(path, govideo.ClipOptions{})
+			clip := exportAudio(t, tl, filepath.Join(dir, c.name+".clip.wav"), mono)
+			if clip.frames() != len(want) {
+				t.Fatalf("the clip is %d samples long, the oracle's decode %d", clip.frames(), len(want))
+			}
+			if d := differs(clip, 0, 0, len(want)); d > tol {
+				t.Errorf("the clip differs from the oracle's decode by up to %.2e", d)
+			}
+
+			// A cut: decoding starts a second ahead of it, at most.
+			tl = govideo.NewTimeline(govideo.Canvas{})
+			tl.AddClip(path, govideo.ClipOptions{Trim: govideo.Range(2500*time.Millisecond, 3500*time.Millisecond)})
+			cut := exportAudio(t, tl, filepath.Join(dir, c.name+".cut.wav"), mono)
+			if cut.frames() != 48000 {
+				t.Errorf("the trimmed clip is %d samples long, want 48000", cut.frames())
+			} else if d := differs(cut, 0, 120000, 48000); d > 1e-2 {
+				t.Errorf("the trimmed clip differs from the oracle's decode by up to %.2e", d)
+			} else {
+				t.Logf("the trimmed clip differs from the oracle's decode by up to %.2e", d)
+			}
+
+			tl = govideo.NewTimeline(govideo.Canvas{})
+			tl.AddGenerated(5*time.Second, govideo.GenerateOptions{})
+			tl.AddAudio(path, govideo.AudioOptions{Start: 250 * time.Millisecond})
+			added := exportAudio(t, tl, filepath.Join(dir, c.name+".added.wav"), mono)
+			if d := differs(added, 12000, 0, len(want)); d > tol {
+				t.Errorf("the added audio differs from the oracle's decode by up to %.2e", d)
+			}
+			if l := added.level(0, 0, 12000) + added.level(0, 12000+len(want), added.frames()); l != 0 {
+				t.Errorf("sound before or after the added audio (level %.5f)", l)
+			}
+		})
+	}
+}
+
 // TestExportAudioErrors checks what ExportAudio refuses, and that a refusal
 // or a cancelled export leaves no file behind.
 func TestExportAudioErrors(t *testing.T) {

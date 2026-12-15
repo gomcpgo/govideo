@@ -91,6 +91,7 @@ const (
 	idBlockGroup     = 0xA0
 	idBlock          = 0xA1
 	idBlockDuration  = 0x9B
+	idDiscardPadding = 0x75A2
 	idReferenceBlock = 0xFB
 
 	idTag              = 0x7373

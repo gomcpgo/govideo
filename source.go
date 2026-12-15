@@ -29,6 +29,7 @@ import (
 	"github.com/gomcpgo/govideo/internal/container/isobmff"
 	"github.com/gomcpgo/govideo/internal/container/matroska"
 	"github.com/gomcpgo/govideo/internal/container/mp3"
+	"github.com/gomcpgo/govideo/internal/container/ogg"
 	"github.com/gomcpgo/govideo/internal/container/wav"
 	"github.com/gomcpgo/govideo/process"
 	"github.com/gomcpgo/govideo/videoprobe"
@@ -58,6 +59,7 @@ type media struct {
 	avi  *avi.File
 	mp3  *mp3.File
 	flac *flac.File
+	ogg  *ogg.File
 }
 
 func openMedia(ctx context.Context, path string) (*media, error) {
@@ -105,6 +107,8 @@ func openMedia(ctx context.Context, path string) (*media, error) {
 		if _, err = Available("flac", Decode); err == nil {
 			m.flac, err = flac.Open(ctx, f, st.Size())
 		}
+	case "ogg":
+		m.ogg, err = ogg.Open(ctx, f, st.Size())
 	default:
 		err = fmt.Errorf("unsupported container %q", m.info.Format)
 	}
@@ -145,7 +149,7 @@ func (m *media) reader(ctx context.Context, s *videoprobe.Stream) (packetReader,
 			if int64(t.ID) != s.ID {
 				continue
 			}
-			r := &isoReader{f: m.iso, tr: t, it: t.Iter(), ts: int64(t.Timescale), pcm: pcmFrame > 0, pcmFrame: pcmFrame}
+			r := &isoReader{f: m.iso, tr: t, it: t.Iter(), ts: int64(t.Timescale), pcm: pcmFrame > 0, pcmFrame: pcmFrame, opus: s.Codec == "opus"}
 			if pcmFrame > 0 {
 				r.it.SetUniformSize(uint32(pcmFrame))
 			}
@@ -175,7 +179,7 @@ func (m *media) reader(ctx context.Context, s *videoprobe.Stream) (packetReader,
 				if t.Err != nil {
 					return nil, t.Err
 				}
-				return &mkvReader{f: m.mkv, ctx: ctx, pr: m.mkv.NewReaderContext(ctx), track: t.Number, delay: t.CodecDelay, pcm: pcmFrame > 0}, nil
+				return &mkvReader{f: m.mkv, ctx: ctx, pr: m.mkv.NewReaderContext(ctx), track: t.Number, delay: t.CodecDelay, pcm: pcmFrame > 0, opus: s.Codec == "opus"}, nil
 			}
 		}
 	case m.wv != nil:
@@ -184,6 +188,8 @@ func (m *media) reader(ctx context.Context, s *videoprobe.Stream) (packetReader,
 		return newMP3Reader(m.f, m.mp3), nil
 	case m.flac != nil:
 		return &flacReader{f: m.flac, rd: m.flac.NewReader(m.f)}, nil
+	case m.ogg != nil:
+		return &oggReader{f: m.ogg, rd: m.ogg.NewReader(m.f)}, nil
 	case m.avi != nil:
 		for _, t := range m.avi.Streams {
 			if int64(t.Index) == s.ID {
@@ -195,12 +201,14 @@ func (m *media) reader(ctx context.Context, s *videoprobe.Stream) (packetReader,
 }
 
 // config returns the codec configuration of stream s: the named child box of
-// its MP4 sample entry, the Matroska CodecPrivate, or the STREAMINFO block of
-// a FLAC file.
+// its MP4 sample entry, the Matroska CodecPrivate, the STREAMINFO block of a
+// FLAC file, or the identification header of an Ogg file's Opus stream.
 func (m *media) config(s *videoprobe.Stream, box string) []byte {
 	switch {
 	case m.flac != nil:
 		return m.flac.StreamInfo
+	case m.ogg != nil:
+		return m.ogg.Head
 	case m.iso != nil:
 		for _, t := range m.iso.Tracks {
 			if int64(t.ID) == s.ID && len(t.Entries) > 0 {
@@ -247,6 +255,9 @@ type isoReader struct {
 	shift      time.Duration
 	pcm        bool
 	pcmFrame   int // bytes in a PCM sample frame
+	// opus has the samples of an Opus track counted by the length the index
+	// gives each, not one by one: its packets are of several lengths.
+	opus bool
 }
 
 func (r *isoReader) next() (packet, error) {
@@ -309,7 +320,8 @@ type audioSeeker interface {
 
 // seek moves the reader to the last sync sample that fits. The samples are
 // offered in decode order, each with the count of what comes before it
-// (sample frames of PCM, else samples), until one is past the place sought.
+// (sample frames of PCM, samples of the decode of Opus, else samples of the
+// track), until one is past the place sought.
 // It returns the count before the sample the reader is left at.
 func (r *isoReader) seek(past, fits func(s isobmff.Sample, before int64) bool) (passed int64) {
 	// A copy of the iterator runs ahead through the sample table, which
@@ -334,9 +346,12 @@ func (r *isoReader) seek(past, fits func(s isobmff.Sample, before int64) bool) (
 		if err != nil || past(s, before) || !r.f.Present(s) {
 			break
 		}
-		if r.pcm {
+		switch {
+		case r.pcm:
 			count += int64(s.Size) * int64(n) / int64(r.pcmFrame)
-		} else {
+		case r.opus:
+			count += int64(s.Dur)
+		default:
 			count++
 		}
 		if s.Sync && fits(s, before) {
@@ -353,6 +368,11 @@ func (r *isoReader) seekSync(t time.Duration) {
 }
 
 func (r *isoReader) seekAudio(n int64) (passed int64) {
+	if r.opus && r.ts != native.OpusRate {
+		// An Opus track is timed at 48 kHz (its samples' lengths are then
+		// the lengths of their sound); one that is not is not counted.
+		return 0
+	}
 	return r.seek(func(_ isobmff.Sample, before int64) bool { return before > n },
 		func(isobmff.Sample, int64) bool { return true })
 }
@@ -367,6 +387,7 @@ type mkvReader struct {
 	// time zero and are cut like any other leading audio.
 	delay time.Duration
 	pcm   bool
+	opus  bool
 }
 
 func (r *mkvReader) next() (packet, error) {
@@ -393,7 +414,11 @@ func (r *mkvReader) seekAudio(n int64) (passed int64) {
 		// as the muxer chose to put in it.
 		return 0
 	}
-	if pr, ok := r.f.NewReaderAtFrame(r.ctx, r.track, n); ok {
+	at := r.f.NewReaderAtFrame
+	if r.opus {
+		at = r.f.NewReaderAtSample
+	}
+	if pr, ok := at(r.ctx, r.track, n); ok {
 		r.pr = pr
 	}
 	return r.pr.Passed()
@@ -516,6 +541,27 @@ func (r *flacReader) next() (packet, error) {
 // file, not the frames before.
 func (r *flacReader) seekAudio(n int64) (passed int64) { return r.rd.Skip(n) }
 
+// oggReader reads the packets of an Ogg file's Opus stream.
+type oggReader struct {
+	f  *ogg.File
+	rd *ogg.Reader
+}
+
+func (r *oggReader) next() (packet, error) {
+	data, before, err := r.rd.Next()
+	if err != nil {
+		return packet{}, err
+	}
+	// The samples the header says to drop lie ahead of time zero, where they
+	// are cut; the end is cut by the stream's duration.
+	pts := time.Duration(float64(before-int64(r.f.Header.PreSkip)) / native.OpusRate * 1e9)
+	return packet{pts: pts, data: data, sync: true}, nil
+}
+
+// seekAudio goes to a page by the position it states: it reads a few places
+// in the file, not the pages before.
+func (r *oggReader) seekAudio(n int64) (passed int64) { return r.rd.Skip(n) }
+
 // --- audio -------------------------------------------------------------------
 
 // audioStream delivers a source audio stream as 48 kHz stereo float32.
@@ -560,6 +606,13 @@ func audioDecoder(m *media, s *videoprobe.Stream) (codec.AudioDecoder, error) {
 		return native.NewMP3Decoder(), nil
 	case "flac":
 		return native.NewFLACDecoder(m.config(s, "dfLa"))
+	case "opus":
+		dec, err := native.NewOpusDecoder(m.config(s, "dOps"))
+		if errors.Is(err, native.ErrOpusLayout) {
+			return nil, &ErrCodecUnavailable{Codec: ci.ID, Op: Decode,
+				Reason: "only mono, stereo and surround Opus streams are decoded: " + strings.TrimPrefix(err.Error(), "native: ")}
+		}
+		return dec, err
 	}
 	cfg := m.config(s, "esds")
 	if m.iso != nil {
@@ -602,6 +655,18 @@ func mp3RunIn(rate, channels int) int64 {
 	data := max(frame-4-2-side[min(max(channels, 1), 2)-1], 1)
 	return int64((reach+data-1)/data + 2)
 }
+
+// opusRunIn is the run-in of Opus, in samples at 48 kHz: a second. An Opus
+// decoder that starts inside a stream does not give at once what one that
+// read the whole stream gives: the music layer predicts each band's energy
+// from the frame before, and the speech layer's filters run on from frame to
+// frame. The 80 ms the format asks a player to decode ahead of a seek
+// (RFC 7845 §4.6) left a tone 0.03 to 0.13 of full scale off. After a second
+// the samples are the same to the last bit in the music layer and in speech
+// that pauses; the worst found is 0.006 off (a tone that never pauses, in
+// 60 ms packets of the speech layer, which five seconds bring no nearer).
+// Measured: SPEC §14.1.
+const opusRunIn = 48000
 
 // pcmRunIn is the run-in of PCM: there is no decoder state, but the
 // resampler's filter reaches some tens of samples back (4 ms at 8 kHz).
@@ -652,6 +717,10 @@ func (a *audioStream) seek(ctx context.Context, m *media, s *videoprobe.Stream, 
 		block = int64(a.FrameSize)
 		runIn = (int64(pcmRunIn.Seconds()*float64(s.Audio.SampleRate))+block-1)/block + 1
 		shortest = block
+	case "opus":
+		// Opus packets are of several lengths: the readers count the samples
+		// of the decode, and so does the run-in.
+		runIn, shortest = opusRunIn, 1
 	}
 	if !pcm && trim < time.Duration(runIn*shortest)*time.Second/time.Duration(s.Audio.SampleRate) {
 		return
@@ -687,10 +756,11 @@ func (a *audioStream) seek(ctx context.Context, m *media, s *videoprobe.Stream, 
 	if pcm {
 		n -= int64(pcmRunIn.Seconds() * float64(fr.SampleRate))
 	} else {
-		// Every packet of the codecs decoded here holds as many samples
-		// as the first. One with packets of several lengths (Opus, Vorbis)
-		// will need its reader to count samples.
-		per = int64(len(fr.Samples) / fr.Channels)
+		// Every packet of the other codecs decoded here holds as many
+		// samples as the first; what the readers count for Opus is samples.
+		if s.Codec != "opus" {
+			per = int64(len(fr.Samples) / fr.Channels)
+		}
 		if block > 0 && per != block {
 			return // the only frame of the stream, or not the stream STREAMINFO describes
 		}

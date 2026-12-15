@@ -122,7 +122,7 @@ func Open(ctx context.Context, r io.ReaderAt, size int64) (*File, error) {
 			if _, err := r.ReadAt(b, pos); err != nil {
 				return nil, err
 			}
-			parseComments(b, f.Tags)
+			ParseComments(b, f.Tags)
 		}
 		pos += length
 	}
@@ -164,9 +164,11 @@ func Open(ctx context.Context, r io.ReaderAt, size int64) (*File, error) {
 	return f, nil
 }
 
-// parseComments reads the fields of a Vorbis comment block into tags
-// (RFC 9639 §8.6). Lengths are little-endian here, alone in the format.
-func parseComments(b []byte, tags map[string]string) {
+// ParseComments reads the fields of a Vorbis comment block into tags
+// (RFC 9639 §8.6), their names in lower case, fields of one name joined with
+// a semicolon. Lengths are little-endian here, alone in the format. The
+// block is the same in an Ogg stream's comment header.
+func ParseComments(b []byte, tags map[string]string) {
 	next := func() ([]byte, bool) {
 		if len(b) < 4 {
 			return nil, false

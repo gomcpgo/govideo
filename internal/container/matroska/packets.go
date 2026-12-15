@@ -37,11 +37,14 @@ type PacketReader struct {
 	seekTrack uint64
 	seekTS    int64
 	passed    int64
+	// passedSamples is passed for an Opus track: samples, not frames.
+	passedSamples int64
 }
 
 // Passed returns how many frames of the track a reader from NewReaderAt or
-// NewReaderAtFrame was positioned for come before its first: 0 for a reader
-// that starts at the beginning. Audio whose packets all hold the same number
+// NewReaderAtFrame was positioned for come before its first (samples, for a
+// reader from NewReaderAtSample): 0 for a reader that starts at the
+// beginning. Audio whose packets all hold the same number
 // of samples can be placed by it to the sample, which block timestamps,
 // rounded to the millisecond as a rule, cannot do.
 func (pr *PacketReader) Passed() int64 { return pr.passed }
@@ -91,6 +94,17 @@ func (f *File) NewReaderAtFrame(ctx context.Context, track uint64, n int64) (pr 
 	return f.readerAt(ctx, track, func(p seekPoint) bool { return p.frames > n })
 }
 
+// NewReaderAtSample is NewReaderAtFrame for an Opus track, whose packets
+// are of several lengths: the place is given as a count of the samples of
+// the decode, at 48 kHz, and Passed tells how many of those come before the
+// reader's first packet.
+func (f *File) NewReaderAtSample(ctx context.Context, track uint64, n int64) (pr *PacketReader, ok bool) {
+	if pr, ok = f.readerAt(ctx, track, func(p seekPoint) bool { return p.samples > n || p.samples < 0 }); ok {
+		pr.passed = pr.passedSamples
+	}
+	return pr, ok
+}
+
 // readerAt returns a reader that starts at the last seek point of the track
 // before the first that is past what is sought.
 func (f *File) readerAt(ctx context.Context, track uint64, past func(seekPoint) bool) (pr *PacketReader, ok bool) {
@@ -110,7 +124,7 @@ func (f *File) readerAt(ctx context.Context, track uint64, past func(seekPoint) 
 		return pr, false
 	}
 	pr.w.pos = at.pos
-	pr.seeking, pr.seekTrack, pr.seekTS, pr.passed = true, track, at.ts, at.frames
+	pr.seeking, pr.seekTrack, pr.seekTS, pr.passed, pr.passedSamples = true, track, at.ts, at.frames, at.samples
 	return pr, true
 }
 

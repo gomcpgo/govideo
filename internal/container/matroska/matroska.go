@@ -21,6 +21,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/gomcpgo/govideo/internal/codechdr"
 )
 
 // Track types.
@@ -102,6 +104,11 @@ type Track struct {
 	DefaultDuration time.Duration // per frame; 0 if absent
 	CodecDelay      time.Duration
 	SeekPreRoll     time.Duration
+	// Length is how long the sound of an Opus track is: what its packets
+	// decode to, less the delay at its start and the padding its last block
+	// states. The file's Duration is longer by both. 0 where the packets
+	// could not be measured.
+	Length time.Duration
 
 	// Video.
 	PixelWidth, PixelHeight     int
@@ -146,6 +153,11 @@ type seekPoint struct {
 	ts     int64 // the block's timestamp, in ticks
 	pos    int64 // offset of the Cluster element
 	frames int64 // frames of the track that come before the block
+	// samples is, for an Opus track, the samples of the decode that come
+	// before the block, at 48 kHz: its packets are of several lengths, so a
+	// count of them does not say where the sound is. -1 where the packets
+	// before could not all be measured.
+	samples int64
 }
 
 type trackStats struct {
@@ -158,6 +170,8 @@ type trackStats struct {
 	haveFirst  bool
 	timestamps []int64
 	cluster    int64 // the Cluster the track's block last seen is in
+	samples    int64 // Opus: the samples of the frames so far, or -1 (see seekPoint)
+	discard    int64 // Opus: the DiscardPadding of the block last seen
 }
 
 type pendingTag struct {
@@ -306,10 +320,23 @@ func Open(ctx context.Context, r io.ReaderAt, size int64) (*File, error) {
 			case t.Type == TrackAudio && st.cluster != w.clusterPos:
 				st.cluster = w.clusterPos
 				if b.key {
-					t.seek = append(t.seek, seekPoint{ts: b.ts, pos: w.clusterPos, frames: st.frames})
+					t.seek = append(t.seek, seekPoint{ts: b.ts, pos: w.clusterPos, frames: st.frames, samples: st.samples})
 					seekBudget--
 				}
 			}
+		}
+		if t := f.byNum[b.track]; t != nil && t.CodecID == "A_OPUS" && st.samples >= 0 {
+			// A packet's first two bytes say how long it is. They are read
+			// where a block holds one packet as it is; a stream written
+			// otherwise is not counted, and is decoded from its start.
+			n, ok := 0, false
+			if b.lacing == laceNone && !t.zlib && len(t.strip) == 0 {
+				n, ok = codechdr.OpusPacketSamples(rd.at(b.off, int(min(b.size, 2))))
+			}
+			if st.samples += int64(n); !ok {
+				st.samples = -1
+			}
+			st.discard = b.discard
 		}
 		st.frames += int64(b.laced) + 1
 	}
@@ -346,6 +373,9 @@ func Open(ctx context.Context, r io.ReaderAt, size int64) (*File, error) {
 		}
 		if t.Type == TrackVideo {
 			t.VFR = isVFR(st.timestamps)
+		}
+		if t.CodecID == "A_OPUS" && st.samples > 0 {
+			t.Length = max(time.Duration(float64(st.samples)/48000*1e9)-t.CodecDelay-time.Duration(st.discard), 0)
 		}
 		dur := st.maxTSDur
 		if dur < 0 {
