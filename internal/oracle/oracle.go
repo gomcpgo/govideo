@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -302,12 +303,30 @@ func Frames(t testing.TB, path string, w, h int) [][]byte {
 	return frames
 }
 
+// hasLibopus reports whether ffmpeg has the reference Opus decoder.
+var hasLibopus = sync.OnceValue(func() bool {
+	out, _, err := Run("ffmpeg", "-hide_banner", "-decoders")
+	return err == nil && bytes.Contains(out, []byte(" libopus "))
+})
+
 // Audio decodes an audio stream of path (for example "0:a:0") to mono
 // float32 samples at 48 kHz, honouring edit lists as a player would. Extra
 // output arguments (a filter, say) may be given.
+//
+// A file whose first audio stream is Opus is decoded by the reference
+// decoder, libopus, where ffmpeg has it, and asked for its samples as it
+// computes them. ffmpeg's own Opus decoder, which it uses unless told, is
+// another implementation: it is not what govideo's decoder is held to, and
+// its decode of a phone's voice note was seen to correlate 0.66 with the
+// reference's.
 func Audio(t testing.TB, path, stream string, extra ...string) []float32 {
 	t.Helper()
-	args := append([]string{"-i", path, "-map", stream}, extra...)
+	var in []string
+	if out, _, err := Run("ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", path); err == nil &&
+		strings.TrimSpace(string(out)) == "opus" && hasLibopus() {
+		in = []string{"-c:a", "libopus", "-request_sample_fmt", "flt"}
+	}
+	args := append(append(in, "-i", path, "-map", stream), extra...)
 	raw := FFmpegOutput(t, append(args, "-ac", "1", "-ar", "48000", "-f", "f32le", "-")...)
 	out := make([]float32, len(raw)/4)
 	for i := range out {
