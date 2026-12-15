@@ -375,7 +375,7 @@ func TestRegistry(t *testing.T) {
 	if _, err := govideo.Available("mp3", govideo.Encode); !errors.As(err, &cu) || !strings.Contains(cu.Reason, "only decoding") {
 		t.Errorf("mp3 encode: %v, want ErrCodecUnavailable saying that only decoding is there", err)
 	}
-	if _, err := govideo.Available("vp9", govideo.Decode); !errors.As(err, &cu) || cu.Reason == "" {
-		t.Errorf("vp9 decode: %v, want ErrCodecUnavailable with a reason", err)
+	if _, err := govideo.Available("av1", govideo.Decode); !errors.As(err, &cu) || cu.Reason == "" {
+		t.Errorf("av1 decode: %v, want ErrCodecUnavailable with a reason", err)
 	}
 }

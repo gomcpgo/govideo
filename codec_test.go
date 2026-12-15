@@ -528,6 +528,77 @@ func TestDecodeVP8(t *testing.T) {
 	}
 }
 
+// TestDecodeVP9 takes VP9 clips, which are decoded here on every platform,
+// through the export: every frame in its place, the sound beside it, and a
+// cut between key frames. A stream of another profile is refused by name.
+func TestDecodeVP9(t *testing.T) {
+	oracle.Require(t)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "card.mov")
+	exportCard(t, src, 90, govideo.ExportOptions{Profile: govideo.ProfileIntermediate})
+
+	// MJPEG is full-range BT.601. A VP9 stream states its matrix and its
+	// range itself.
+	tv709 := []string{"-vf", "scale=in_range=full:in_color_matrix=bt601:out_range=tv:out_color_matrix=bt709",
+		"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"}
+	pc601 := []string{"-vf", "scale=in_range=full:in_color_matrix=bt601:out_range=full:out_color_matrix=bt601",
+		"-colorspace", "smpte170m", "-color_primaries", "smpte170m", "-color_trc", "smpte170m", "-color_range", "pc"}
+	vp9 := []string{"-c:v", "libvpx-vp9", "-b:v", "2M", "-g", "30", "-cpu-used", "5", "-pix_fmt", "yuv420p"}
+	cat := func(parts ...[]string) (out []string) {
+		for _, p := range parts {
+			out = append(out, p...)
+		}
+		return out
+	}
+	fixtures := []struct {
+		name string
+		args []string
+	}{
+		// Frames that are not shown come in one packet with the shown
+		// frame after them, as the encoder makes them unless told not to.
+		{name: "vp9_opus.webm", args: cat(tv709, vp9, []string{"-c:a", "libopus"})},
+		{name: "vp9_full_range.webm", args: cat(pc601, vp9, []string{"-c:a", "libopus"})},
+		// What a browser writes: no index, no sizes, no duration.
+		{name: "vp9_live.webm", args: cat(tv709, vp9, []string{"-deadline", "realtime", "-c:a", "libopus", "-live", "1"})},
+		{name: "vp9_tiles.mkv", args: cat(tv709, vp9, []string{"-tile-columns", "1", "-tile-rows", "1", "-c:a", "flac"})},
+		{name: "vp9_aac.mp4", args: cat(tv709, vp9, []string{"-c:a", "aac", "-b:a", "160k"})},
+	}
+	for _, fx := range fixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			if strings.HasSuffix(fx.name, ".mp4") {
+				requireOS(t) // for the AAC beside it
+			}
+			in := filepath.Join(dir, fx.name)
+			if err := oracle.TryFFmpeg(cat([]string{"-i", src}, fx.args, []string{in})...); err != nil {
+				oracle.Missing(t, "the oracle cannot make this fixture: %v", err)
+			}
+			out := filepath.Join(dir, fx.name+".out.mov")
+			transcode(t, in, out, govideo.TimeRange{}, govideo.ExportOptions{Profile: govideo.ProfileIntermediate})
+			checkCard(t, out, 0, 90, 14)
+			checkBeeps(t, out, 12, 0, 1, 2)
+
+			cut := filepath.Join(dir, fx.name+".cut.mov")
+			transcode(t, in, cut, govideo.Range(1700*time.Millisecond, 2500*time.Millisecond),
+				govideo.ExportOptions{Profile: govideo.ProfileIntermediate})
+			checkCard(t, cut, 51, 24, 14)
+		})
+	}
+
+	t.Run("profile 2", func(t *testing.T) {
+		in := filepath.Join(dir, "vp9_10bit.webm")
+		if err := oracle.TryFFmpeg("-i", src, "-c:v", "libvpx-vp9", "-b:v", "1M", "-cpu-used", "5", "-pix_fmt", "yuv420p10le", "-an", in); err != nil {
+			oracle.Missing(t, "the oracle cannot make this fixture: %v", err)
+		}
+		tl := govideo.NewTimeline(govideo.Canvas{})
+		tl.AddClip(in, govideo.ClipOptions{})
+		err := tl.Export(context.Background(), filepath.Join(dir, "out.mov"), govideo.ExportOptions{Profile: govideo.ProfileIntermediate})
+		var cu *govideo.ErrCodecUnavailable
+		if !errors.As(err, &cu) || cu.Codec != "vp9" || !strings.Contains(cu.Reason, "profile 2") {
+			t.Fatalf("got %v, want ErrCodecUnavailable for VP9 profile 2", err)
+		}
+	})
+}
+
 // TestConcatMixedCodecs joins clips of different codecs, sizes and rates
 // into one H.264 + AAC file.
 func TestConcatMixedCodecs(t *testing.T) {
