@@ -23,6 +23,9 @@ type block struct {
 	laced  int   // frames-1 from the lacing header (0 when not laced)
 	off    int64 // payload offset (the lacing header when laced)
 	size   int64 // payload size
+	// discard is the DiscardPadding of the block's group: nanoseconds of
+	// sound at the end of the block that are not part of the stream.
+	discard int64
 }
 
 // walker iterates the blocks of a Segment in file order, reading element and
@@ -132,7 +135,7 @@ func (w *walker) next() (block, bool) {
 		case idBlockGroup:
 			var b block
 			found, ref := false, false
-			dur := int64(-1)
+			dur, discard := int64(-1), int64(0)
 			end := data + size
 			for p := data; p < end; {
 				cid, csize, ch, ok := rd.header(p)
@@ -154,12 +157,17 @@ func (w *walker) next() (block, bool) {
 					}
 				case idReferenceBlock:
 					ref = true
+				case idDiscardPadding:
+					// A negative one would be padding at the start, which
+					// nothing writes.
+					discard = max(rd.sint(cdata, csize), 0)
 				}
 				p = cdata + csize
 			}
 			if found {
 				b.key = !ref
 				b.dur = dur
+				b.discard = discard
 				return b, true
 			}
 		}

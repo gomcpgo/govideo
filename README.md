@@ -1,4 +1,4 @@
-native Opus/VP8/VP9 decoders |# govideo
+# govideo
 
 A Go package for combining video clips, still images, audio tracks and captions into one exported video, plus `videoprobe`, a pure-Go media inspector (an `ffprobe` subset).
 
@@ -18,7 +18,7 @@ Scaling is then about three times as fast, a dissolve, a fade or a colour conver
 
 In either build, scaling, tone mapping and the turning of a rotated clip's pictures share the rows of a picture among the processors (`GOMAXPROCS`), and the picture is the same bytes however many there are.
 
-> **Status: phase 1 in progress.** On **macOS** and **Windows**, H.264, HEVC and AAC are decoded through the system codecs (VideoToolbox and AudioToolbox; Media Foundation), and the widely playable **H.264 + AAC** export works. The Windows backend is new: it decodes video on the graphics processor where there is one (and in software otherwise), encodes with the software encoder only, and has run on x64 only. Linux has no system codecs, so there only Motion JPEG, LPCM, MP3 and FLAC input work for now, with FLAC as an audio output. The native VP8/VP9/AV1/Opus codecs are not written yet. See [Roadmap](#roadmap).
+> **Status: phase 1 in progress.** On **macOS** and **Windows**, H.264, HEVC and AAC are decoded through the system codecs (VideoToolbox and AudioToolbox; Media Foundation), and the widely playable **H.264 + AAC** export works. The Windows backend is new: it decodes video on the graphics processor where there is one (and in software otherwise), encodes with the software encoder only, and has run on x64 only. Linux has no system codecs, so there only Motion JPEG, LPCM, MP3, FLAC and Opus input work for now, with FLAC as an audio output. The native VP8, VP9 and AV1 codecs and the Opus encoder are not written yet. See [Roadmap](#roadmap).
 
 ## Inspecting media: `videoprobe`
 
@@ -37,7 +37,7 @@ js, _ := info.JSON() // field names close to `ffprobe -show_format -show_streams
 
 | | Supported |
 |---|---|
-| Containers | MP4, MOV, 3GP, fragmented MP4, Matroska, WebM (including files with no duration or cues), AVI, WAV, MP3, FLAC |
+| Containers | MP4, MOV, 3GP, fragmented MP4, Matroska, WebM (including files with no duration or cues), AVI, WAV, MP3, FLAC, Ogg (Opus streams) |
 | Video headers | H.264, HEVC, AV1, VP8, VP9; ProRes and Motion JPEG are identified |
 | Audio headers | AAC (LC, HE-AAC, HE-AACv2), Opus, FLAC, MP3, ALAC, LPCM |
 | Reported | duration, start time, frame rate, variable-frame-rate flag, coded and display size, aspect ratio, rotation, bit depth, chroma format, colour tags, HLG/PQ, Dolby Vision configuration, sample rate, channels, language, faststart, fragmentation, tags |
@@ -45,6 +45,8 @@ js, _ := info.JSON() // field names close to `ffprobe -show_format -show_streams
 An MP3 file's length comes from the Xing, Info or VBRI header that most encoders write, and is the length of the sound: where the header states the encoder's delay and padding, they are left out, and the decoder's own delay with them, as ffmpeg leaves them out when it decodes the file. A file with no such header is measured by reading every frame header, which gives the exact length of a variable-rate file at the cost of reading it through. (ffprobe estimates such a file from its bit rate, so the two can disagree; `videoprobe`'s figure is the one the file decodes to.)
 
 A FLAC file's length is the one its header states, and where the header leaves it out (a file written to a pipe), it is taken from the last frame, without reading the file through. Its tags (the Vorbis comment block) are in `Info.Tags`, their names in lower case.
+
+An Opus file (`.opus`, or `.ogg` with an Opus stream in it) is reported with the format `ogg`. Its length is the position its last page states, less where its first packet starts and less the samples its header says to drop: the length of what a player plays, found without reading the file through. Its tags (the comment header) are in `Info.Tags`. An Ogg file with no Opus stream in it (Vorbis, FLAC, Theora) is not read.
 
 ## One picture from a video: `govideo.Frame`
 
@@ -109,9 +111,10 @@ What works today:
 - **Pan and zoom over a still** ("Ken Burns"): `ImageOptions.From` and `To` give where the picture sits at the start and at the end (a magnification and an offset from the centre), and it moves between them at a steady rate, positioned to a fraction of a pixel so that slow motion is smooth.
 - **Fades and crossfades.** `FadeIn` and `FadeOut` on any clip, image or generated segment fade its picture from and to the canvas background and its sound from and to silence. `Transition` on a segment dissolves the one before into it, picture and sound, over the given time; the two overlap for that long, so the timeline gets shorter by it. Times given to `AddAudio` and caption files refer to the timeline as it then is.
 - **Generated segments** (`AddGenerated`): a solid colour, colour bars, a gradient, a checkerboard, or an animated test card that carries a timecode and a machine-readable frame number; optional centred text for title cards (Latin script); optional sine tone or once-a-second beep.
-- **Audio** from WAV, MP3 and FLAC files or the audio track of any supported clip: mixed into the programme with gain and fades, carried as a separate track, or replacing the programme audio. Everything is resampled to 48 kHz stereo.
+- **Audio** from WAV, MP3, FLAC and Opus files or the audio track of any supported clip: mixed into the programme with gain and fades, carried as a separate track, or replacing the programme audio. Everything is resampled to 48 kHz stereo.
 - **MP3** is decoded by a decoder written in Go, on every platform: MPEG-1, MPEG-2 and MPEG-2.5 layer III, in `.mp3` files and in MP4, MOV, Matroska and AVI. A file whose header states the encoder's delay starts where its sound does, without the silence an MP3 file otherwise begins with, and a trim far into a long file does not decode what comes before it. Layers I and II (`.mp2`) and free-format streams are not decoded.
 - **FLAC** is decoded by a decoder written in Go, on every platform: every sample size from 4 to 32 bits, 1 to 8 channels, blocks of fixed or varying size, in `.flac` files and in MP4 and Matroska. Decoding is exact, and tested to be: a FLAC file carries a checksum of its sound, and the standard's example files and the IETF decoder test files all decode to theirs. A trim far into a long file goes to its place without reading what comes before, though a `.flac` file has no index: a frame is found by its number. A frame that fails its checksum is silence of its own length, so the sound after damage stays in place. What govideo writes as `.flac` it reads back to the sample.
+- **Opus** is decoded by a decoder written in Go, on every platform: speech, music and the two together, packets of 2.5 to 120 ms, mono, stereo and surround up to 7.1, in `.opus` and `.ogg` files and in WebM, Matroska and MP4. It is adapted from the reference decoder of the standard (RFC 6716; see [NOTICE](NOTICE)) and held to it: it reads the standard's test vectors symbol for symbol and gives their samples to within a step of 16 bits. The sound is at 48 kHz whatever was encoded, starts where the file says it does (the samples a header says to drop are dropped) and ends where the file says it ends. A trim far into a long file decodes a second ahead of the cut and nothing before that. Ambisonic streams are refused, and other audio in Ogg (Vorbis, FLAC) is not read yet.
 - **Images laid over the video** (`AddOverlay`): a logo in a corner, a watermark. An image file of any kind a still can be, placed against a corner, an edge or the centre of the canvas, at its own size or a fraction of the canvas, for all of the timeline or part of it, with an opacity and fades. The image's transparency is kept through scaling, so no fringe of the colour under its transparent parts shows at its edges. A frame costs what the image covers of it, whatever the size of the image file.
 - **Captions** from SRT or WebVTT: as a soft subtitle track (`tx3g`), with an optional `.vtt` sidecar for web players, or drawn into the picture (`Burn`), where every player shows them. Burned-in captions are centred near the bottom, long lines are broken between words, and captions that overlap in time are stacked. `CaptionStyle` sets the type size, the colours of the letters and of an outline, a box behind the text, the margin, and a TrueType or OpenType font file; without one the text is set in Go Bold. Text is laid out a character at a time, which serves the Latin, Greek and Cyrillic scripts; scripts that need shaping (Arabic, the Indic scripts) and right-to-left text are not supported.
 - **Export**, with the index at the front of the file (faststart), in `.mp4` or `.mov`:
@@ -144,7 +147,7 @@ No FFmpeg/libav code is used. FFmpeg and ffprobe binaries are run only by the te
 | Phase | Adds |
 |---|---|
 | 0 (done) | Containers, `videoprobe`, timeline, scaling, stills, LPCM audio mixing, soft captions, codec registry, test oracle |
-| 1 (in progress) | Done: macOS and Windows system codecs (H.264, HEVC decode, AAC), H.264 + AAC export, generated segments, AVI input, deinterlacing of H.264, fades, crossfades, pan and zoom on stills, single frames (`Frame`), MP3 in `videoprobe`, audio-only export (`ExportAudio`), a native FLAC encoder, native MP3 and FLAC decoders, HDR to SDR tone mapping, images laid over the video, burned-in captions, HEIC stills, vector code for scaling, blending, colour conversion, tone mapping and audio resampling. To do: hardware encoders on Windows, native Opus/VP8/VP9 decoders |
+| 1 (in progress) | Done: macOS and Windows system codecs (H.264, HEVC decode, AAC), H.264 + AAC export, generated segments, AVI input, deinterlacing of H.264, fades, crossfades, pan and zoom on stills, single frames (`Frame`), MP3 in `videoprobe`, audio-only export (`ExportAudio`), a native FLAC encoder, native MP3 and FLAC decoders, HDR to SDR tone mapping, images laid over the video, burned-in captions, HEIC stills, vector code for scaling, blending, colour conversion, tone mapping and audio resampling, a native Opus decoder. To do: hardware encoders on Windows, native VP8 and VP9 decoders |
 | 2 | Native AV1 decoder and encoder, Opus encoder, AV1 + Opus export, Linux end to end |
 | 3 | MPEG-TS, interlaced sources in other codecs, AC-3, ProRes via macOS, and other archive formats |
 | 4 | SIMD and encoder efficiency |
@@ -188,6 +191,12 @@ GOVIDEO_TEST_MEDIA=/path/to/videos go test . -run TestRealMedia -v
 With the variable set, `fulltest` runs this once as its last step.
 
 `TestMeasureH264` (see its comment) encodes the same folder with a range of encoder settings and writes size, PSNR, SSIM and VMAF for each to a CSV file. It is how the encoder defaults were chosen.
+
+The Opus decoder has the test vectors of its standard to pass (RFC 8251; opus-codec.org/testvectors), which are not in the repository. With their folder named, this decodes each one, checks after every packet that the decoder's entropy decoder is in the state the encoder's ended in, and holds the samples to the reference decode beside each vector:
+
+```
+GOVIDEO_OPUS_VECTORS=/path/to/opus_newvectors go test ./internal/opus -run TestVectors -v
+```
 
 The folder may instead hold the sub-folders `video/`, `audio/` (files for `AddAudio`; each must work or be refused as a missing codec), `stills/`, and `unsupported/` (files that must be refused with an error naming the codec or format).
 

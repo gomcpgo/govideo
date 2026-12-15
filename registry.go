@@ -224,6 +224,9 @@ func init() {
 	// export) has 16 bits.
 	register(CodecInfo{ID: "flac", Kind: Audio, Backend: Native, PatentClass: RoyaltyFree,
 		CanDecode: true, CanEncode: true, MaxBitDepth: 32})
+	// Opus is decoded at 48 kHz, in up to eight channels (SPEC §14.1).
+	register(CodecInfo{ID: "opus", Kind: Audio, Backend: Native, PatentClass: RoyaltyFreeContested,
+		CanDecode: true, MaxBitDepth: 16})
 	// Patent-pooled codecs exist only where the operating system has them
 	// (SPEC §4.1, §6). 10-bit HEVC is decoded to 8 bits by the system.
 	if oscodec.Load() == nil {

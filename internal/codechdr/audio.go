@@ -380,6 +380,118 @@ func opusAudio(channels, preSkip, family int) (*Audio, error) {
 	}, nil
 }
 
+// OpusHeader is what a decoder of an Opus stream is set up with (RFC 7845
+// §5.1): the channels given out, how many Opus streams the packets hold, how
+// many of those are coupled (two channels), and which channel of them each
+// output channel is.
+type OpusHeader struct {
+	Channels int
+	PreSkip  int // samples at 48 kHz to drop from the start of the decode
+	GainQ8   int // gain to apply to the output, in 256ths of a decibel
+	Family   int // channel mapping family: 0 mono or stereo, 1 Vorbis order
+	Streams  int
+	Coupled  int
+	Mapping  []byte
+}
+
+// ParseOpusHeader parses the identification header of an Opus stream in
+// either of its forms: "OpusHead" (Ogg, Matroska CodecPrivate), whose
+// numbers are little-endian, or the payload of a dOps box (MP4), whose
+// numbers are big-endian and which has no magic.
+func ParseOpusHeader(b []byte) (*OpusHeader, error) {
+	var h OpusHeader
+	var rest []byte
+	switch {
+	case len(b) >= 19 && string(b[:8]) == "OpusHead":
+		if b[8]>>4 != 0 {
+			return nil, invalid("OpusHead version %d", b[8])
+		}
+		h.Channels = int(b[9])
+		h.PreSkip = int(binary.LittleEndian.Uint16(b[10:]))
+		h.GainQ8 = int(int16(binary.LittleEndian.Uint16(b[16:])))
+		h.Family, rest = int(b[18]), b[19:]
+	case len(b) >= 8 && string(b[:8]) == "OpusHead":
+		return nil, ErrTruncated
+	case len(b) >= 11:
+		if b[0] != 0 {
+			return nil, invalid("dOps version %d", b[0])
+		}
+		h.Channels = int(b[1])
+		h.PreSkip = int(binary.BigEndian.Uint16(b[2:]))
+		h.GainQ8 = int(int16(binary.BigEndian.Uint16(b[8:])))
+		h.Family, rest = int(b[10]), b[11:]
+	default:
+		return nil, ErrTruncated
+	}
+	if h.Channels == 0 {
+		return nil, invalid("Opus channel count 0")
+	}
+	if h.Family == 0 {
+		if h.Channels > 2 {
+			return nil, invalid("Opus mapping family 0 with %d channels", h.Channels)
+		}
+		h.Streams, h.Coupled, h.Mapping = 1, h.Channels-1, []byte{0, 1}[:h.Channels]
+		return &h, nil
+	}
+	if len(rest) < 2+h.Channels {
+		return nil, ErrTruncated
+	}
+	h.Streams, h.Coupled = int(rest[0]), int(rest[1])
+	h.Mapping = append([]byte(nil), rest[2:2+h.Channels]...)
+	if h.Streams == 0 || h.Coupled > h.Streams || h.Streams+h.Coupled > 255 {
+		return nil, invalid("Opus stream of %d streams, %d of them coupled", h.Streams, h.Coupled)
+	}
+	for _, m := range h.Mapping {
+		if int(m) >= h.Streams+h.Coupled && m != 255 {
+			return nil, invalid("Opus channel mapped to stream channel %d of %d", m, h.Streams+h.Coupled)
+		}
+	}
+	return &h, nil
+}
+
+// OpusFrameSamples returns the length of one frame of the Opus packet whose
+// first byte is toc, in samples at 48 kHz (RFC 6716 §3.1).
+func OpusFrameSamples(toc byte) int {
+	switch {
+	case toc&0x80 != 0: // CELT: 2.5, 5, 10 or 20 ms
+		return 48000 << (toc >> 3 & 3) / 400
+	case toc&0x60 == 0x60: // hybrid: 10 or 20 ms
+		if toc&0x08 != 0 {
+			return 960
+		}
+		return 480
+	}
+	if n := toc >> 3 & 3; n != 3 { // SILK: 10, 20, 40 or 60 ms
+		return 48000 << n / 100
+	}
+	return 2880
+}
+
+// OpusPacketSamples returns how long the sound of an Opus packet is, in
+// samples at 48 kHz, from its first two bytes, and whether they are the
+// start of a valid packet (RFC 6716 §3.2). No more of the packet is read,
+// so a reader can count the samples of a stream without decoding it.
+func OpusPacketSamples(p []byte) (int, bool) {
+	if len(p) < 1 {
+		return 0, false
+	}
+	frames := 2
+	switch p[0] & 3 {
+	case 0:
+		frames = 1
+	case 3:
+		if len(p) < 2 {
+			return 0, false
+		}
+		frames = int(p[1] & 0x3f)
+	}
+	n := frames * OpusFrameSamples(p[0])
+	if frames == 0 || n > 5760 {
+		return 0, false
+	}
+	return n, true
+}
+
 // ParseFLACStreamInfo parses a FLAC STREAMINFO block (RFC 9639 §8.2). It
 // accepts the bare 34-byte block, a block preceded by its 4-byte metadata
 // block header, a dfLa box payload (FullBox header first) and a

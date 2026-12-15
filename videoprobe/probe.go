@@ -20,6 +20,7 @@ import (
 	"github.com/gomcpgo/govideo/internal/container/isobmff"
 	"github.com/gomcpgo/govideo/internal/container/matroska"
 	"github.com/gomcpgo/govideo/internal/container/mp3"
+	"github.com/gomcpgo/govideo/internal/container/ogg"
 	"github.com/gomcpgo/govideo/internal/container/wav"
 )
 
@@ -239,6 +240,16 @@ func Probe(ctx context.Context, r io.ReaderAt, size int64) (*Info, error) {
 			return nil, err
 		}
 		info = fromISOBMFF(f)
+	case ogg.Sniff(head):
+		f, err := ogg.Open(ctx, r, size)
+		var other *ogg.UnsupportedError
+		if errors.As(err, &other) || errors.Is(err, ogg.ErrNotOgg) {
+			return nil, &UnsupportedFormatError{Format: "ogg"} // Ogg with no Opus stream in it
+		}
+		if err != nil {
+			return nil, err
+		}
+		info = fromOgg(f)
 	case isFLAC(head, r, size):
 		f, err := flac.Open(ctx, r, size)
 		if errors.Is(err, flac.ErrNotFLAC) {

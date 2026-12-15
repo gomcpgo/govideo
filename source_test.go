@@ -155,6 +155,7 @@ func TestVideoStreamSteadyState(t *testing.T) {
 // whole milliseconds, which no packet of 1024 samples starts on.
 func TestAudioSeek(t *testing.T) {
 	oracle.Require(t)
+	const opusSeekTol = 1e-2
 	ctx := context.Background()
 	dir := t.TempDir()
 	const length = 20
@@ -167,35 +168,51 @@ func TestAudioSeek(t *testing.T) {
 		name string
 		args []string
 		os   bool // needs the system decoder
+		// tol is how far a sample may be from the stream read from the
+		// start, where that is not the 1e-4 of the decoders that come to the
+		// same samples.
+		tol float64
 	}{
-		{"lc.m4a", append(tone, aac...), true},
-		{"lc.mkv", append(tone, aac...), true},
-		{"lc48.mp4", append(append(picture, tone...), append(aac, "-ar", "48000", "-c:v", "mjpeg")...), true},
-		{"lc22.m4a", append(tone, append(aac, "-ar", "22050", "-b:a", "64k")...), true},
-		{"he.m4a", append(tone, "-c:a", "aac_at", "-profile:a", "4", "-b:a", "64k"), true},
-		{"he.mkv", append(tone, "-c:a", "aac_at", "-profile:a", "4", "-b:a", "64k"), true},
-		{"pcm.wav", tone, false},
-		{"pcm.mov", append(tone, "-c:a", "pcm_s16le"), false},
-		{"pcm48.mov", append(tone, "-c:a", "pcm_s24be", "-ar", "48000"), false},
-		{"pcm.avi", append(append(picture, tone...), "-c:v", "mjpeg", "-c:a", "pcm_s16le"), false},
+		{name: "lc.m4a", args: append(tone, aac...), os: true},
+		{name: "lc.mkv", args: append(tone, aac...), os: true},
+		{name: "lc48.mp4", args: append(append(picture, tone...), append(aac, "-ar", "48000", "-c:v", "mjpeg")...), os: true},
+		{name: "lc22.m4a", args: append(tone, append(aac, "-ar", "22050", "-b:a", "64k")...), os: true},
+		{name: "he.m4a", args: append(tone, "-c:a", "aac_at", "-profile:a", "4", "-b:a", "64k"), os: true},
+		{name: "he.mkv", args: append(tone, "-c:a", "aac_at", "-profile:a", "4", "-b:a", "64k"), os: true},
+		{name: "pcm.wav", args: tone},
+		{name: "pcm.mov", args: append(tone, "-c:a", "pcm_s16le")},
+		{name: "pcm48.mov", args: append(tone, "-c:a", "pcm_s24be", "-ar", "48000")},
+		{name: "pcm.avi", args: append(append(picture, tone...), "-c:v", "mjpeg", "-c:a", "pcm_s16le")},
 		// MP3 frames keep their audio data in the frames before them, the
 		// more the lower the bit rate: the run-in has to reach that far.
-		{"cbr.mp3", append(tone, "-c:a", "libmp3lame", "-b:a", "128k"), false},
-		{"vbr.mp3", append(tone, "-c:a", "libmp3lame", "-q:a", "6"), false},
-		{"noheader.mp3", append(tone, "-c:a", "libmp3lame", "-b:a", "48k", "-ac", "1", "-write_xing", "0"), false},
-		{"mono24.mp3", append(tone, "-c:a", "libmp3lame", "-b:a", "16k", "-ac", "1", "-ar", "24000"), false},
-		{"stereo22.mp3", append(tone, "-c:a", "libmp3lame", "-b:a", "32k", "-ar", "22050"), false},
-		{"mp3.mp4", append(tone, "-c:a", "libmp3lame", "-b:a", "64k"), false},
-		{"mp3.mkv", append(tone, "-c:a", "libmp3lame", "-b:a", "64k"), false},
-		{"mp3.mov", append(append(picture, tone...), "-c:v", "mjpeg", "-c:a", "libmp3lame", "-b:a", "96k"), false},
+		{name: "cbr.mp3", args: append(tone, "-c:a", "libmp3lame", "-b:a", "128k")},
+		{name: "vbr.mp3", args: append(tone, "-c:a", "libmp3lame", "-q:a", "6")},
+		{name: "noheader.mp3", args: append(tone, "-c:a", "libmp3lame", "-b:a", "48k", "-ac", "1", "-write_xing", "0")},
+		{name: "mono24.mp3", args: append(tone, "-c:a", "libmp3lame", "-b:a", "16k", "-ac", "1", "-ar", "24000")},
+		{name: "stereo22.mp3", args: append(tone, "-c:a", "libmp3lame", "-b:a", "32k", "-ar", "22050")},
+		{name: "mp3.mp4", args: append(tone, "-c:a", "libmp3lame", "-b:a", "64k")},
+		{name: "mp3.mkv", args: append(tone, "-c:a", "libmp3lame", "-b:a", "64k")},
+		{name: "mp3.mov", args: append(append(picture, tone...), "-c:v", "mjpeg", "-c:a", "libmp3lame", "-b:a", "96k")},
 		// A FLAC frame stands alone, and a bare file has no index: a frame
 		// is found by its number.
-		{"s16.flac", append(tone, "-c:a", "flac"), false},
-		{"s24.flac", append(tone, "-c:a", "flac", "-sample_fmt", "s32", "-ar", "96000"), false},
-		{"small_blocks.flac", append(tone, "-c:a", "flac", "-frame_size", "256", "-ac", "1"), false},
-		{"large_blocks.flac", append(tone, "-c:a", "flac", "-frame_size", "16384"), false},
-		{"flac.mp4", append(append(picture, tone...), "-c:v", "mjpeg", "-c:a", "flac", "-strict", "-2"), false},
-		{"flac.mkv", append(tone, "-c:a", "flac"), false},
+		{name: "s16.flac", args: append(tone, "-c:a", "flac")},
+		{name: "s24.flac", args: append(tone, "-c:a", "flac", "-sample_fmt", "s32", "-ar", "96000")},
+		{name: "small_blocks.flac", args: append(tone, "-c:a", "flac", "-frame_size", "256", "-ac", "1")},
+		{name: "large_blocks.flac", args: append(tone, "-c:a", "flac", "-frame_size", "16384")},
+		{name: "flac.mp4", args: append(append(picture, tone...), "-c:v", "mjpeg", "-c:a", "flac", "-strict", "-2")},
+		{name: "flac.mkv", args: append(tone, "-c:a", "flac")},
+		// An Opus decoder that starts inside a stream comes to the samples
+		// of one that read all of it over the run-in, a second: to the same
+		// samples in all of these but the speech layer's 60 ms packets,
+		// where a tone that never pauses stays 0.006 off (opusRunIn).
+		{name: "voice.opus", args: append(tone, "-c:a", "libopus", "-application", "voip", "-b:a", "24k", "-ar", "16000"), tol: opusSeekTol},
+		{name: "music.opus", args: append(tone, "-c:a", "libopus", "-b:a", "96k"), tol: opusSeekTol},
+		{name: "hybrid.opus", args: append(tone, "-c:a", "libopus", "-application", "voip", "-b:a", "40k"), tol: opusSeekTol},
+		{name: "short_frames.opus", args: append(tone, "-c:a", "libopus", "-application", "lowdelay", "-frame_duration", "2.5", "-b:a", "128k"), tol: opusSeekTol},
+		{name: "long_frames.opus", args: append(tone, "-c:a", "libopus", "-application", "voip", "-frame_duration", "60", "-b:a", "20k", "-ar", "16000", "-ac", "1"), tol: opusSeekTol},
+		{name: "opus.webm", args: append(tone, "-c:a", "libopus", "-b:a", "64k"), tol: opusSeekTol},
+		{name: "opus.mkv", args: append(append(picture, tone...), "-c:v", "mjpeg", "-c:a", "libopus", "-b:a", "64k"), tol: opusSeekTol},
+		{name: "opus.mp4", args: append(tone, "-c:a", "libopus", "-b:a", "64k"), tol: opusSeekTol},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if c.os && !BuildInfo().OSBackend {
@@ -242,7 +259,11 @@ func TestAudioSeek(t *testing.T) {
 						worst, at = d, i/2
 					}
 				}
-				if worst > 1e-4 {
+				tol := 1e-4
+				if c.tol != 0 {
+					tol = c.tol
+				}
+				if worst > tol {
 					t.Errorf("cut at %v: sample %d differs by %.5f from the stream read from the start", cut, at, worst)
 				}
 				// A cut well into the file must not cost what the file before
