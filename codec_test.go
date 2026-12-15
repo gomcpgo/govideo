@@ -589,6 +589,10 @@ func TestDecodeVP9(t *testing.T) {
 		if err := oracle.TryFFmpeg("-i", src, "-c:v", "libvpx-vp9", "-b:v", "1M", "-cpu-used", "5", "-pix_fmt", "yuv420p10le", "-an", in); err != nil {
 			oracle.Missing(t, "the oracle cannot make this fixture: %v", err)
 		}
+		// A libvpx built without high bit depth writes 8 bits, profile 0.
+		if got := oracle.FFprobe(t, in).Streams[0].PixFmt; got != "yuv420p10le" {
+			t.Skipf("this ffmpeg's libvpx-vp9 wrote %s for yuv420p10le", got)
+		}
 		tl := govideo.NewTimeline(govideo.Canvas{})
 		tl.AddClip(in, govideo.ClipOptions{})
 		err := tl.Export(context.Background(), filepath.Join(dir, "out.mov"), govideo.ExportOptions{Profile: govideo.ProfileIntermediate})

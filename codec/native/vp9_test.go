@@ -139,12 +139,19 @@ func TestVP9AgainstFFmpeg(t *testing.T) {
 }
 
 // TestVP9Profiles gives the decoder streams of the profiles it does not
-// decode: it must say so, and not make pictures of them.
+// decode: it must say so, and not make pictures of them. A libvpx built
+// without high bit depth writes 8 bits whatever it is asked for (the
+// ffmpeg of the Intel macOS runner has one), which is no stream of the
+// profile.
 func TestVP9Profiles(t *testing.T) {
 	dir := t.TempDir()
 	for name, format := range map[string]string{"profile1": "yuv444p", "profile2": "yuv420p10le", "profile3": "yuv444p10le"} {
 		t.Run(name, func(t *testing.T) {
-			packets := vp8Frames(t, vp9Fixture(t, dir, name, "64x64", "-pix_fmt", format))
+			path := vp9Fixture(t, dir, name, "64x64", "-pix_fmt", format)
+			if got := oracle.FFprobe(t, path).Streams[0].PixFmt; got != format {
+				t.Skipf("this ffmpeg's libvpx-vp9 wrote %s for %s", got, format)
+			}
+			packets := vp8Frames(t, path)
 			d := NewVP9Decoder(0)
 			if out, err := d.Decode(packets[0], 0); !errors.Is(err, ErrVP9Profile) || len(out) != 0 {
 				t.Errorf("%d pictures and %v, want ErrVP9Profile", len(out), err)
