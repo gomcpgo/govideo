@@ -139,6 +139,12 @@ its transforms, prediction and loop filter, and their tables)
   this License for this implementation of VP8 shall terminate as of the
   date such litigation is filed.
 
+The VP9 decoder in internal/vp9 is written from the "VP9 Bitstream &
+Decoding Process Specification", version 0.7 (Copyright 2017 Google,
+Inc.), and its tables of constants were converted from the text of that
+document. No source code of another VP9 implementation was adapted.
+  https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf
+
 No other codec source code from other projects has been adapted into this
 module. When code is adapted from a permissively licensed reference
 implementation, its original notice must be added here.
