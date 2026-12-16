@@ -38,7 +38,7 @@ type block struct {
 }
 
 // modeInfo reads how the block is predicted (section 6.4.5).
-func (d *Decoder) modeInfo() {
+func (d *tileDecoder) modeInfo() {
 	b := &d.block
 	b.left, b.above = nil, nil
 	if b.availL {
@@ -57,7 +57,7 @@ func (d *Decoder) modeInfo() {
 // intraFrameModeInfo reads a block of a frame that is predicted from
 // itself alone (section 6.4.6): its modes are coded by those of the blocks
 // above and to the left.
-func (d *Decoder) intraFrameModeInfo() {
+func (d *tileDecoder) intraFrameModeInfo() {
 	b, bd := &d.block, &d.bd
 	b.segment = 0
 	if d.seg.enabled && d.seg.updateMap {
@@ -108,12 +108,12 @@ func (d *Decoder) intraFrameModeInfo() {
 }
 
 // segFeature reports whether the block's segment has the feature on.
-func (d *Decoder) segFeature(feature int) bool {
+func (d *tileDecoder) segFeature(feature int) bool {
 	return d.seg.enabled && d.seg.on[d.block.segment][feature]
 }
 
 // readSkip reads whether the block has no coefficients (section 6.4.8).
-func (d *Decoder) readSkip() {
+func (d *tileDecoder) readSkip() {
 	b := &d.block
 	if d.segFeature(segSkip) {
 		b.skip = true
@@ -133,7 +133,7 @@ func (d *Decoder) readSkip() {
 
 // readTxSize reads the size of the block's transforms, or takes the largest
 // the frame and the block allow (section 6.4.10).
-func (d *Decoder) readTxSize(allowSelect bool) {
+func (d *tileDecoder) readTxSize(allowSelect bool) {
 	b := &d.block
 	most := maxTxSizeLookup[b.miSize]
 	if !allowSelect || d.txMode != txSelect || b.miSize < block8x8 {
@@ -170,7 +170,7 @@ func (d *Decoder) readTxSize(allowSelect bool) {
 
 // interFrameModeInfo reads a block of a frame that may be predicted from
 // other frames (section 6.4.11).
-func (d *Decoder) interFrameModeInfo() {
+func (d *tileDecoder) interFrameModeInfo() {
 	b, bd := &d.block, &d.bd
 	b.leftRef, b.aboveRef = [2]uint8{}, [2]uint8{}
 	if b.left != nil {
@@ -271,7 +271,7 @@ func (d *Decoder) interFrameModeInfo() {
 
 // interBlockModeInfo reads the reference frames, the filter and the motion
 // vectors of a block predicted from other frames (section 6.4.16).
-func (d *Decoder) interBlockModeInfo() {
+func (d *tileDecoder) interBlockModeInfo() {
 	b, bd := &d.block, &d.bd
 	d.readRefFrames()
 	compound := 0
@@ -351,7 +351,7 @@ func (d *Decoder) interBlockModeInfo() {
 // readRefFrames reads which frame or pair of frames the block is predicted
 // from (section 6.4.17). The contexts are those of section 9.3.2: what the
 // blocks above and to the left are predicted from.
-func (d *Decoder) readRefFrames() {
+func (d *tileDecoder) readRefFrames() {
 	b, bd := &d.block, &d.bd
 	if d.segFeature(segRef) {
 		b.ref = [2]uint8{uint8(d.seg.data[b.segment][segRef]), 0}
@@ -627,7 +627,7 @@ func (d *Decoder) readRefFrames() {
 // assignMv returns the vectors of the block, or of a part of it, for its
 // mode: one read from the stream as a difference from the best predicted
 // vector, one of the two predicted vectors, or none (section 6.4.18).
-func (d *Decoder) assignMv(compound int) (mv [2]motion) {
+func (d *tileDecoder) assignMv(compound int) (mv [2]motion) {
 	b := &d.block
 	for i := 0; i <= compound; i++ {
 		switch b.yMode {
@@ -646,7 +646,7 @@ func (d *Decoder) assignMv(compound int) (mv [2]motion) {
 // one (sections 6.4.19 and 6.4.20), in eighths of a sample. The last bit of
 // each component is only read where vectors are that fine and the
 // predicted one is small.
-func (d *Decoder) readMv(ref int) motion {
+func (d *tileDecoder) readMv(ref int) motion {
 	b, bd, p, c := &d.block, &d.bd, &d.probs, &d.counts
 	best := b.best[ref]
 	fine := d.highPrecision && usesFine(best)

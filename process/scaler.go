@@ -2,70 +2,10 @@ package process
 
 import (
 	"runtime"
-	"sync"
-	"sync/atomic"
 
+	"github.com/gomcpgo/govideo/internal/crew"
 	"github.com/gomcpgo/govideo/internal/kernels"
 )
-
-// crew shares the pieces of a job out among the processors. Its workers
-// take the pieces one after another until none are left, so a slow
-// processor holds the job up by no more than a piece: cut into one share
-// for each processor, a job would wait for the slowest of them, and the
-// processors of one machine are not all of one speed.
-//
-// A crew is kept by what uses it and allocates nothing once it has run. It
-// must not be copied after its first run, nor run by two goroutines at once.
-type crew struct {
-	piece  func(i, worker int) // does piece i; worker says whose working memory to use
-	pieces int32
-	next   atomic.Int32
-	ids    atomic.Int32
-	wg     sync.WaitGroup
-	spawn  func() // c.spawned, made once: a go statement on it allocates nothing
-}
-
-// run does the pieces 0 to pieces-1 with at most workers workers, each of
-// which has a number below workers, and returns when all are done. The
-// calling goroutine is one of the workers.
-func (c *crew) run(pieces, workers int, piece func(i, worker int)) {
-	workers = min(workers, pieces)
-	if workers <= 0 {
-		return
-	}
-	c.piece, c.pieces = piece, int32(pieces)
-	c.next.Store(0)
-	c.ids.Store(0)
-	if workers > 1 {
-		if c.spawn == nil {
-			c.spawn = c.spawned
-		}
-		c.wg.Add(workers - 1)
-		for range workers - 1 {
-			go c.spawn()
-		}
-	}
-	c.do()
-	c.wg.Wait()
-	c.piece = nil
-}
-
-func (c *crew) spawned() {
-	defer c.wg.Done()
-	c.do()
-}
-
-// do is one worker.
-func (c *crew) do() {
-	worker := int(c.ids.Add(1)) - 1
-	for {
-		i := c.next.Add(1) - 1
-		if i >= c.pieces {
-			return
-		}
-		c.piece(int(i), worker)
-	}
-}
 
 // minBand is the least a band of a scaling holds, in output samples, unless
 // it is a whole plane: below it the source rows that two bands both need
@@ -90,7 +30,7 @@ type scaler struct {
 	jobs  []scaleJob
 	bands []scaleBand
 	work  []scaleWork // one for each worker
-	crew  crew
+	crew  crew.Crew
 	band  func(i, worker int) // s.doBand, made once
 }
 
@@ -181,7 +121,7 @@ func (s *scaler) run() {
 	if s.band == nil {
 		s.band = s.doBand
 	}
-	s.crew.run(len(s.bands), workers, s.band)
+	s.crew.Run(len(s.bands), workers, s.band)
 	clear(s.jobs)
 	s.jobs = s.jobs[:0]
 }

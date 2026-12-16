@@ -20,7 +20,7 @@ func abs(v int) int {
 // clampMv holds a vector to the frame and an edge of border eighths of a
 // sample around it, for a block at the place and of the size of the one
 // being decoded.
-func (d *Decoder) clampMv(v motion, border int) motion {
+func (d *tileDecoder) clampMv(v motion, border int) motion {
 	b := &d.block
 	bh, bw := int(num8x8BlocksHighLookup[b.miSize]), int(num8x8BlocksWideLookup[b.miSize])
 	top, bottom := -b.miRow*64, (d.miRows-bh-b.miRow)*64
@@ -47,7 +47,7 @@ func (b *block) addRef(v motion) {
 // vectors that refer to other frames, turned round where that frame lies on
 // the other side in time. It also sets the context for the block's mode,
 // from the modes of the two nearest blocks.
-func (d *Decoder) findMvRefs(ref uint8, part int) {
+func (d *tileDecoder) findMvRefs(ref uint8, part int) {
 	b := &d.block
 	b.refCount, b.refList = 0, [2]motion{}
 	search := &mvRefBlocks[b.miSize]
@@ -125,7 +125,7 @@ func (d *Decoder) findMvRefs(ref uint8, part int) {
 
 // towards returns a vector that refers to frame from as one that refers to
 // frame to: turned round when the two lie on opposite sides in time.
-func (d *Decoder) towards(v motion, from, to uint8) motion {
+func (d *tileDecoder) towards(v motion, from, to uint8) motion {
 	if d.signBias[from] != d.signBias[to] {
 		return motion{-v.row, -v.col}
 	}
@@ -135,7 +135,7 @@ func (d *Decoder) towards(v motion, from, to uint8) motion {
 // findBestRefMvs makes the candidates the vectors of a whole block: without
 // their last bit where the block's vectors have none, and held near the
 // frame (section 6.5.12).
-func (d *Decoder) findBestRefMvs(list int) {
+func (d *tileDecoder) findBestRefMvs(list int) {
 	b := &d.block
 	for i := range b.refList {
 		v := b.refList[i]
@@ -163,7 +163,7 @@ func (d *Decoder) findBestRefMvs(list int) {
 // appendSub8x8Mvs makes the two candidates for one part of a block smaller
 // than 8 by 8: the vectors of the parts before it come first (section
 // 6.5.14).
-func (d *Decoder) appendSub8x8Mvs(part, list int) {
+func (d *tileDecoder) appendSub8x8Mvs(part, list int) {
 	b := &d.block
 	d.findMvRefs(b.ref[list], part)
 	var out [2]motion

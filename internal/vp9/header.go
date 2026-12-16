@@ -256,7 +256,7 @@ func (d *Decoder) frameSize(w, h int) error {
 // compressedHeader reads the second header (section 6.3): how transform
 // sizes are chosen, and changes to the probabilities.
 func (d *Decoder) compressedHeader(data []byte) error {
-	b := &d.bd
+	b := &boolDecoder{}
 	if err := b.init(data); err != nil {
 		return err
 	}

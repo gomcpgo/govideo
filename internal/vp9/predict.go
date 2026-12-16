@@ -7,7 +7,7 @@ import "errors"
 // fixed values; past the frame's last column or row, the last sample.
 // Samples above and to the right are read for blocks of four only, and
 // then only inside the block being decoded.
-func (d *Decoder) predictIntra(plane, x, y int, haveLeft, haveAbove, notOnRight bool, txSize uint8, part int) {
+func (d *tileDecoder) predictIntra(plane, x, y int, haveLeft, haveAbove, notOnRight bool, txSize uint8, part int) {
 	b := &d.block
 	mode := b.uvMode
 	ss := 1
@@ -193,7 +193,7 @@ func (d *Decoder) predictIntra(plane, x, y int, haveLeft, haveAbove, notOnRight 
 // predictInter predicts w by h samples of a plane at (x, y) from the
 // block's reference frame, or from the mean of its two (section 8.5.2).
 // part says which quarter of a block smaller than 8 by 8 this is.
-func (d *Decoder) predictInter(plane, x, y, w, h, part int) {
+func (d *tileDecoder) predictInter(plane, x, y, w, h, part int) {
 	b := &d.block
 	ss := 0
 	if plane > 0 {
@@ -258,7 +258,7 @@ func (d *Decoder) predictInter(plane, x, y, w, h, part int) {
 // and then down the columns, each pass rounded to 8 bits; a pass at a whole
 // sample changes nothing and is left out. Outside the reference picture the
 // plane holds the nearest sample of it, as far as a vector can reach.
-func (d *Decoder) predictBlock(dst []byte, ds int, ref *plane, x, y, w, h int, filters *[16][8]int16) {
+func (d *tileDecoder) predictBlock(dst []byte, ds int, ref *plane, x, y, w, h int, filters *[16][8]int16) {
 	fx, fy := x&15, y&15
 	s := ref.stride
 	o := ref.origin + (y>>4)*s + x>>4
@@ -321,7 +321,7 @@ func filterColumns(dst []byte, ds int, src []byte, ss, w, h int, f *[8]int16) {
 // step between samples are scaled, and every sample has its own place
 // between the reference's samples. It reports false, and fails the frame,
 // when the reference frame is of a size the format does not allow here.
-func (d *Decoder) predictScaled(dst []byte, ds int, ref *Frame, plane, x, y, mvCol, mvRow, w, h int, filters *[16][8]int16) bool {
+func (d *tileDecoder) predictScaled(dst []byte, ds int, ref *Frame, plane, x, y, mvCol, mvRow, w, h int, filters *[16][8]int16) bool {
 	if 2*d.width < ref.Width || 2*d.height < ref.Height || d.width > 16*ref.Width || d.height > 16*ref.Height {
 		d.fail(errors.New("vp9: a block refers to a frame of a size it cannot use"))
 		return false

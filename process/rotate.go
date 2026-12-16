@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/gomcpgo/govideo/codec"
+	"github.com/gomcpgo/govideo/internal/crew"
 )
 
 // Rotate returns the frame rotated clockwise by 0, 90, 180 or 270 degrees
@@ -79,7 +80,7 @@ type rotator struct {
 	planes [3]turnPlane
 	n      int // the planes taken on
 	pieces []turnRows
-	crew   crew
+	crew   crew.Crew
 	piece  func(i, worker int) // r.doPiece, made once
 }
 
@@ -132,7 +133,7 @@ func (r *rotator) run() {
 	if r.piece == nil {
 		r.piece = r.doPiece
 	}
-	r.crew.run(len(r.pieces), max(1, min(runtime.GOMAXPROCS(0), total/minTurn)), r.piece)
+	r.crew.Run(len(r.pieces), max(1, min(runtime.GOMAXPROCS(0), total/minTurn)), r.piece)
 	clear(r.planes[:])
 	r.n = 0
 }

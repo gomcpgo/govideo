@@ -11,7 +11,7 @@ var (
 // residual makes the samples of the block: the prediction and, for each
 // transform block that lies in the frame, its coefficients transformed
 // back (section 6.4.21).
-func (d *Decoder) residual() {
+func (d *tileDecoder) residual() {
 	b := &d.block
 	size := max(b.miSize, block8x8)
 	for plane := 0; plane < 3; plane++ {
@@ -82,7 +82,7 @@ func (d *Decoder) residual() {
 // tokens reads the coefficients of one transform block into the block's
 // tokens, in the order of its scan, and returns how many places of the
 // scan were read (section 6.4.24). ctx is the context of the first one.
-func (d *Decoder) tokens(plane int, txSize uint8, part, ctx int) int {
+func (d *tileDecoder) tokens(plane int, txSize uint8, part, ctx int) int {
 	b, bd := &d.block, &d.bd
 	n := 4 << txSize
 	clear(b.tokens[:n*n])
