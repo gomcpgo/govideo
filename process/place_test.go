@@ -357,20 +357,30 @@ func BenchmarkScale(b *testing.B) {
 
 // BenchmarkColor times the colour conversions on a 1080p picture: a frame
 // of another matrix and range to the working format (every picture of a
-// BT.601 or full-range clip), an RGBA image to a frame (a still, a frame of
-// the test card) and a frame to an RGBA image (Frame).
+// BT.601 or full-range clip) with the processors the machine has, and (/1)
+// with one; an RGBA image to a frame (a still, a frame of the test card) and
+// a frame to an RGBA image (Frame), which are done on one.
 func BenchmarkColor(b *testing.B) {
 	src := randomFrame(1920, 1080, 11)
 	src.Matrix, src.FullRange = 6, true
 	img := image.NewRGBA(image.Rect(0, 0, 1920, 1080))
 	rand.New(rand.NewSource(12)).Read(img.Pix)
-	b.Run("to709", func(b *testing.B) {
-		var into *codec.VideoFrame
-		b.ReportAllocs()
-		for b.Loop() {
-			into = ConvertTo709LimitedInto(into, src)
+	for _, procs := range []int{0, 1} {
+		name := "to709"
+		if procs > 0 {
+			name = fmt.Sprintf("%s/%d", name, procs)
 		}
-	})
+		b.Run(name, func(b *testing.B) {
+			if procs > 0 {
+				defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(procs))
+			}
+			var into *codec.VideoFrame
+			b.ReportAllocs()
+			for b.Loop() {
+				into = ConvertTo709LimitedInto(into, src)
+			}
+		})
+	}
 	b.Run("fromRGBA", func(b *testing.B) {
 		for b.Loop() {
 			FromImage(img)

@@ -11,9 +11,11 @@ import (
 	"image/png"
 	"io"
 	"math/rand"
+	"runtime"
 	"testing"
 
 	"github.com/gomcpgo/govideo/codec"
+	"github.com/gomcpgo/govideo/internal/kernels"
 )
 
 func near(a, b byte, tol int) bool {
@@ -947,6 +949,59 @@ func TestFitPixelAspect(t *testing.T) {
 	out := wide.Fit(nil, ramp, 128, 96, Cover, nil)
 	if l, r := int(out.Y[0]), int(out.Y[127]); l < 20+3*15 || l > 20+3*17 || r < 20+3*46 || r > 20+3*48 {
 		t.Errorf("cover of wide pixels shows the ramp from %d to %d, want its middle half (%d to %d)", l, r, 20+3*16, 20+3*47)
+	}
+}
+
+// TestConvertProcessors checks that a converted picture is the one the rows
+// make when they are converted one after another, whatever the number of
+// processors: of odd sizes, of one row to a piece and of fewer rows than a
+// piece holds, and with rows further apart than they are long.
+func TestConvertProcessors(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(0))
+	c := kernels.NewYUVConv(kr601, kb601, true, kr709, kb709, false)
+	for _, s := range [][2]int{{1, 1}, {3, 5}, {641, 479}, {1280, 720}, {1921, 1081}, {9001, 7}} {
+		w, h := s[0], s[1]
+		wide := randomFrame(w+6, h, int64(w))
+		src := &codec.VideoFrame{Width: w, Height: h, Y: wide.Y, Cb: wide.Cb, Cr: wide.Cr,
+			YStride: wide.YStride, CStride: wide.CStride, Matrix: 6, FullRange: true}
+		want := codec.NewVideoFrame(w, h)
+		cw, ch := src.ChromaSize()
+		for y := range h {
+			cb, cr := src.Cb[y/2*src.CStride:], src.Cr[y/2*src.CStride:]
+			kernels.ConvertLumaRow(want.Y[y*want.YStride:], src.Y[y*src.YStride:], cb, cr, w, &c)
+		}
+		for y := range ch {
+			kernels.ConvertChromaRow(want.Cb[y*want.CStride:], want.Cr[y*want.CStride:],
+				src.Cb[y*src.CStride:], src.Cr[y*src.CStride:], cw, &c)
+		}
+		for _, procs := range []int{1, 2, 5, 16} {
+			runtime.GOMAXPROCS(procs)
+			if got := ConvertTo709Limited(src); !sameFrame(got, want) {
+				t.Errorf("%dx%d on %d processors: not the picture its rows make", w, h, procs)
+			}
+		}
+	}
+}
+
+// TestConvertAllocates checks that converting picture after picture on
+// several processors allocates nothing for a picture, counted as
+// TestRotateAllocates counts it.
+func TestConvertAllocates(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(2))
+	src := randomFrame(640, 480, 3)
+	src.Matrix, src.FullRange = 6, true
+	into := ConvertTo709Limited(src)
+	const runs = 500
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range runs {
+		into = ConvertTo709LimitedInto(into, src)
+	}
+	runtime.ReadMemStats(&after)
+	if n := after.Mallocs - before.Mallocs; n >= runs/2 {
+		t.Errorf("%d allocations in %d pictures", n, runs)
+	} else {
+		t.Logf("%d allocations in %d pictures", n, runs)
 	}
 }
 
