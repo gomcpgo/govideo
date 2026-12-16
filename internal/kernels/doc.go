@@ -16,6 +16,6 @@
 //
 // With vector versions so far: the scaler's two filters (scale_*.go), the
 // two blends (blend_*.go), the five colour conversions (color_*.go), tone
-// mapping (tonemap_*.go) and the dot product of the audio resampler
-// (dot_*.go).
+// mapping (tonemap_*.go), the dot product of the audio resampler
+// (dot_*.go) and the loop filter of VP9 (edge_*.go).
 package kernels

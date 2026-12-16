@@ -14,14 +14,14 @@ var (
 func (d *tileDecoder) residual() {
 	b := &d.block
 	size := max(b.miSize, block8x8)
+	b.uvTxSize = 0
+	if b.miSize >= block8x8 {
+		b.uvTxSize = min(b.txSize, maxTxSizeLookup[ssSizeLookup[b.miSize][1][1]])
+	}
 	for plane := 0; plane < 3; plane++ {
 		ss, txSize := 0, b.txSize
 		if plane > 0 {
-			ss = 1
-			txSize = 0
-			if b.miSize >= block8x8 {
-				txSize = min(b.txSize, maxTxSizeLookup[ssSizeLookup[b.miSize][1][1]])
-			}
+			ss, txSize = 1, b.uvTxSize
 		}
 		step := 1 << txSize
 		planeSize := ssSizeLookup[size][ss][ss]

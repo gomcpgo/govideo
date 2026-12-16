@@ -1,9 +1,13 @@
 package vp9
 
-import "runtime"
+import (
+	"runtime"
+
+	"github.com/gomcpgo/govideo/internal/kernels"
+)
 
 // loopFilterInit works out the filter level for each segment, reference
-// frame and kind of mode (section 8.8.1).
+// frame and kind of mode (section 8.8.1), and what follows from a level.
 func (d *Decoder) loopFilterInit() {
 	shift := uint(d.lf.level >> 5)
 	for seg := range d.lf.lvl {
@@ -25,9 +29,23 @@ func (d *Decoder) loopFilterInit() {
 					}
 					v = min(max(v, 0), 63)
 				}
-				d.lf.lvl[seg][ref][mode] = v
+				d.lf.lvl[seg][ref][mode] = uint8(v)
 			}
 		}
+	}
+	// The limits of the filter at each level (section 8.8.4).
+	for lvl := range d.lf.limits {
+		shift := 0
+		if d.lf.sharpness > 4 {
+			shift = 2
+		} else if d.lf.sharpness > 0 {
+			shift = 1
+		}
+		limit := max(lvl>>shift, 1)
+		if d.lf.sharpness > 0 {
+			limit = min(limit, 9-d.lf.sharpness)
+		}
+		d.lf.limits[lvl] = kernels.EdgeLimits{Limit: uint8(limit), Across: uint8(2*(lvl+2) + limit), Thresh: uint8(lvl >> 4)}
 	}
 }
 
@@ -38,7 +56,9 @@ func (d *Decoder) loopFilterInit() {
 // The rows of superblocks are filtered at the same time, each behind the
 // one above it. A superblock reads and changes samples of the one above,
 // near the edge between them, and the one to the right of that changes the
-// last of those columns: so it waits until both are done.
+// last of those columns: so it waits until both are done. That also leaves
+// alone the first columns of the superblock to the right, here and above,
+// which kernels.SmoothRows may write back as they were.
 func (d *Decoder) loopFilter() {
 	rows, cols := (d.miRows+7)>>3, (d.miCols+7)>>3
 	done := make([]chan struct{}, rows) // for each row, something for every superblock done
@@ -67,154 +87,73 @@ func (d *Decoder) loopFilter() {
 // filterEdges filters the edges of one direction in one plane of the
 // superblock at (row, col), which are 4 samples apart (section 8.8.2):
 // those between columns when pass is 0, between rows when it is 1. What is
-// done at an edge is the same along the 8 luma samples of one block of the
-// frame's grid, so it is decided once for them.
+// done at an edge is the same along 8 samples of it: one block of the
+// frame's grid in luma, two in chroma, which go by the first of them. So it
+// is decided once for them, and neighbours with the same filter are
+// filtered together.
 func (d *Decoder) filterEdges(plane, pass, row, col int) {
 	ss := 0
 	if plane > 0 {
 		ss = 1
 	}
 	p := &d.cur.planes[plane]
-	step, next := 1, p.stride // across the edge, and along it
+	smooth, size8 := kernels.SmoothColumns, &num8x8BlocksWideLookup
+	across, along := col, row // in units of 8 luma samples
+	endAcross, endAlong := d.miCols, d.miRows
+	stepAcross, stepAlong := 1, p.stride // in samples of the plane
+	miAcross, miAlong := 1, d.miCols     // in d.mi
 	if pass == 1 {
-		step, next = p.stride, 1
+		smooth, size8 = kernels.SmoothRows, &num8x8BlocksHighLookup
+		across, along = along, across
+		endAcross, endAlong = endAlong, endAcross
+		stepAcross, stepAlong = stepAlong, stepAcross
+		miAcross, miAlong = miAlong, miAcross
 	}
+	endAlong = min(endAlong, along+8)
+
 	for edge := 0; edge < 16>>ss; edge++ {
-		for m := 0; m < 8; m++ {
-			// The first of the samples, in luma samples of the frame.
-			x, y := col*8+edge*(4<<ss), (row+m)*8
-			if pass == 1 {
-				x, y = (col+m)*8, row*8+edge*(4<<ss)
-			}
-			if x >= 8*d.miCols || y >= 8*d.miRows || pass == 0 && x == 0 || pass == 1 && y == 0 {
-				continue
-			}
-			mi := &d.mi[(y>>3>>ss<<ss)*d.miCols+x>>3>>ss<<ss]
-			txSize := mi.txSize
-			size := mi.size
+		at := across*8 + edge*(4<<ss) // in luma samples of the frame
+		if at == 0 {
+			continue
+		}
+		if at >= 8*endAcross {
+			break
+		}
+		first := d.mi[(at>>3>>ss<<ss)*miAcross+along*miAlong:]
+		origin := p.origin + (at>>ss)*stepAcross + (along*8>>ss)*stepAlong
+		start, runWidth, runLevel := 0, 0, uint8(0) // the run not yet filtered, and from which block on
+		for m := 0; along+m < endAlong; m += 1 << ss {
+			width, level := 0, uint8(0)
+			mi := &first[m*miAlong]
+			txSize, size := mi.txSize, mi.size
 			if plane > 0 {
-				txSize = 0
-				if mi.size >= block8x8 {
-					txSize = min(mi.txSize, maxTxSizeLookup[ssSizeLookup[mi.size][1][1]])
-				}
+				txSize = mi.uvTxSize
 				size = max(size, block16x16)
 			}
 			// An edge is filtered between two blocks, and between two
 			// transform blocks that have coefficients or are predicted
-			// within the frame.
-			apply := false
-			if pass == 0 {
-				apply = x%(8*int(num8x8BlocksWideLookup[size])) == 0
-			} else {
-				apply = y%(8*int(num8x8BlocksHighLookup[size])) == 0
+			// within the frame. But not along the last column of an odd
+			// count, between rows of chroma: the edge would lie outside
+			// the frame.
+			if at&(8*int(size8[size])-1) == 0 ||
+				edge&(1<<txSize-1) == 0 && (mi.ref[0] == intraFrame || !mi.skip) &&
+					!(pass == 1 && ss == 1 && edge&1 == 1 && along+m == d.miCols-1) {
+				// How wide a filter the edge may have (section 8.8.3).
+				level = mi.level
+				width = int(min(txSize, 2))
+				if txSize == 0 && edge&7 == 0 || ss == 1 && width == 2 && at>>3 == endAcross-1 {
+					width = 1
+				}
 			}
-			if !apply && edge&(1<<txSize-1) == 0 && (mi.ref[0] == intraFrame || !mi.skip) {
-				// But not along the last column of an odd count, between
-				// rows of chroma: the edge would lie outside the frame.
-				apply = !(pass == 1 && ss == 1 && d.miCols&1 == 1 && edge&1 == 1 && x+8 >= d.miCols*8)
+			if level != runLevel || width != runWidth {
+				if runLevel != 0 {
+					smooth(p.pix, origin+(start*8>>ss)*stepAlong, p.stride, (m-start)*8>>ss, runWidth, &d.lf.limits[runLevel])
+				}
+				start, runWidth, runLevel = m, width, level
 			}
-			kind := 0
-			if mi.yMode == nearestMV || mi.yMode == nearMV || mi.yMode == newMV {
-				kind = 1
-			}
-			lvl := d.lf.lvl[mi.segment][mi.ref[0]][kind]
-			if !apply || lvl == 0 {
-				continue
-			}
-
-			// How wide a filter the edge may have (section 8.8.3), and
-			// its limits (section 8.8.4).
-			width := min(txSize, 2)
-			if txSize == 0 && edge&7 == 0 {
-				width = 1
-			}
-			if ss == 1 && width == 2 && (pass == 0 && x>>3 == d.miCols-1 || pass == 1 && y>>3 == d.miRows-1) {
-				width = 1
-			}
-			shift := 0
-			if d.lf.sharpness > 4 {
-				shift = 2
-			} else if d.lf.sharpness > 0 {
-				shift = 1
-			}
-			limit := max(lvl>>shift, 1)
-			if d.lf.sharpness > 0 {
-				limit = min(limit, 9-d.lf.sharpness)
-			}
-			blimit := 2*(lvl+2) + limit
-			thresh := lvl >> 4
-
-			o := p.origin + (y>>ss)*p.stride + x>>ss
-			for k := 0; k < 8>>ss; k++ {
-				filterSample(p.pix, o+k*next, step, int(width), limit, blimit, thresh)
-			}
+		}
+		if runLevel != 0 {
+			smooth(p.pix, origin+(start*8>>ss)*stepAlong, p.stride, (endAlong-along-start)*8>>ss, runWidth, &d.lf.limits[runLevel])
 		}
 	}
 }
-
-// filterSample filters the samples on a line across an edge (section
-// 8.8.5): o is the first sample after the edge and s the step along the
-// line. The filter is the narrow one, which changes up to two samples a
-// side, unless the samples near the edge are all within one of each other:
-// then, where width allows, the eight or sixteen samples across the edge
-// are smoothed together.
-func filterSample(pix []byte, o, s, width, limit, blimit, thresh int) {
-	p3, p2, p1, p0 := int(pix[o-4*s]), int(pix[o-3*s]), int(pix[o-2*s]), int(pix[o-s])
-	q0, q1, q2, q3 := int(pix[o]), int(pix[o+s]), int(pix[o+2*s]), int(pix[o+3*s])
-	if abs(p3-p2) > limit || abs(p2-p1) > limit || abs(p1-p0) > limit ||
-		abs(q1-q0) > limit || abs(q2-q1) > limit || abs(q3-q2) > limit ||
-		abs(p0-q0)*2+abs(p1-q1)/2 > blimit {
-		return
-	}
-	if width == 0 || abs(p1-p0) > 1 || abs(q1-q0) > 1 || abs(p2-p0) > 1 ||
-		abs(q2-q0) > 1 || abs(p3-p0) > 1 || abs(q3-q0) > 1 {
-		// The narrow filter (section 8.8.5.2), on the samples as numbers
-		// from -128 to 127.
-		hev := abs(p1-p0) > thresh || abs(q1-q0) > thresh
-		f := 0
-		if hev {
-			f = signed8(p1 - q1)
-		}
-		f = signed8(f + 3*(q0-p0))
-		f1, f2 := signed8(f+4)>>3, signed8(f+3)>>3
-		pix[o] = byte(signed8(q0-128-f1) + 128)
-		pix[o-s] = byte(signed8(p0-128+f2) + 128)
-		if !hev {
-			f = (f1 + 1) >> 1
-			pix[o+s] = byte(signed8(q1-128-f) + 128)
-			pix[o-2*s] = byte(signed8(p1-128+f) + 128)
-		}
-		return
-	}
-	// The wide filters (section 8.8.5.3): each sample becomes the mean of
-	// those within n of it, itself counted twice, with the last sample of
-	// each side standing for all beyond it. v holds the samples from the
-	// farthest before the edge to the farthest after it.
-	if width == 2 {
-		var v [16]int
-		wide := true
-		for k := 0; k < 4; k++ {
-			v[k], v[15-k] = int(pix[o-(8-k)*s]), int(pix[o+(7-k)*s])
-			wide = wide && abs(v[k]-p0) <= 1 && abs(v[15-k]-q0) <= 1
-		}
-		if wide {
-			v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11] = p3, p2, p1, p0, q0, q1, q2, q3
-			// The sum of the fifteen around the first sample that
-			// changes, which then moves a sample at a time.
-			sum := 8*v[0] + v[1] + v[2] + v[3] + v[4] + v[5] + v[6] + v[7]
-			for i := 1; i < 15; i++ {
-				sum += v[min(i+7, 15)] - v[max(i-8, 0)]
-				pix[o+(i-8)*s] = byte((sum + v[i] + 8) >> 4)
-			}
-			return
-		}
-	}
-	v := [8]int{p3, p2, p1, p0, q0, q1, q2, q3}
-	sum := 4*p3 + p2 + p1 + p0
-	for i := 1; i < 7; i++ {
-		sum += v[min(i+3, 7)] - v[max(i-4, 0)]
-		pix[o+(i-4)*s] = byte((sum + v[i] + 4) >> 3)
-	}
-}
-
-func signed8(v int) int { return min(max(v, -128), 127) }

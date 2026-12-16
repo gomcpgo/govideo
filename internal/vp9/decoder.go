@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/gomcpgo/govideo/internal/crew"
+	"github.com/gomcpgo/govideo/internal/kernels"
 )
 
 // Sizes of blocks, as the stream numbers them: width by height in samples.
@@ -168,6 +169,8 @@ type motion struct{ row, col int16 }
 type miInfo struct {
 	skip     bool
 	txSize   uint8
+	uvTxSize uint8
+	level    uint8 // of the loop filter
 	size     uint8
 	yMode    uint8
 	segment  uint8
@@ -205,7 +208,8 @@ type Decoder struct {
 		deltaEnabled     bool
 		refDeltas        [4]int
 		modeDeltas       [2]int
-		lvl              [8][4][2]int // the level by segment, reference frame and kind of mode
+		lvl              [8][4][2]uint8         // the level by segment, reference frame and kind of mode
+		limits           [64]kernels.EdgeLimits // of the filter, by its level
 	}
 
 	// The frame being decoded.

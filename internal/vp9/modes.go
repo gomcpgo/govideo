@@ -10,6 +10,7 @@ type block struct {
 	skip           bool
 	isInter        bool
 	txSize         uint8
+	uvTxSize       uint8 // of the chroma
 	yMode, uvMode  uint8
 	subModes       [4]uint8
 	ref            [2]uint8
