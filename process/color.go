@@ -3,8 +3,11 @@ package process
 import (
 	"image"
 	"image/color"
+	"runtime"
+	"sync"
 
 	"github.com/gomcpgo/govideo/codec"
+	"github.com/gomcpgo/govideo/internal/crew"
 	"github.com/gomcpgo/govideo/internal/kernels"
 )
 
@@ -65,22 +68,66 @@ func convertInto(into, f *codec.VideoFrame) (out *codec.VideoFrame, used bool) {
 		g.Matrix = 1
 		return &g, false
 	}
-	c := kernels.NewYUVConv(kr, kb, f.FullRange, kr709, kb709, false)
 	out = into.Reuse(f.Width, f.Height)
-	cw, ch := f.ChromaSize()
 	if f.Width == 0 || f.Height == 0 {
 		return out, true
 	}
-	for y := 0; y < f.Height; y++ {
-		cy := y >> 1
-		kernels.ConvertLumaRow(out.Y[y*out.YStride:], f.Y[y*f.YStride:],
-			f.Cb[cy*f.CStride:], f.Cr[cy*f.CStride:], f.Width, &c)
-	}
-	for y := 0; y < ch; y++ {
-		kernels.ConvertChromaRow(out.Cb[y*out.CStride:], out.Cr[y*out.CStride:],
-			f.Cb[y*f.CStride:], f.Cr[y*f.CStride:], cw, &c)
-	}
+	v := converters.Get().(*converter)
+	v.c = kernels.NewYUVConv(kr, kb, f.FullRange, kr709, kb709, false)
+	v.run(out, f)
+	converters.Put(v)
 	return out, true
+}
+
+// converters holds the converters not in use, as rotators does the rotators.
+var converters = sync.Pool{New: func() any { return new(converter) }}
+
+// convertPiece is about how many luma samples a piece of a conversion holds.
+// Measured on one Intel processor: with pieces of four times the size a
+// picture of 1280x720 took up to a seventh longer, and one of 640x480, which
+// is then too few pieces for the processors, nearly twice as long.
+const convertPiece = 1 << 14
+
+// converter converts the samples of a picture, on all the processors.
+//
+// A piece of the work is some rows of chroma and the two rows of luma that
+// go with each. A sample is made from the samples of its own place alone,
+// so the picture does not depend on the number of processors nor on where
+// the pieces are cut.
+type converter struct {
+	c      kernels.YUVConv
+	out, f *codec.VideoFrame
+	step   int // the chroma rows of a piece
+	crew   crew.Crew
+	piece  func(i, worker int) // v.doPiece, made once
+}
+
+// run converts f into out, a frame of its size. A plane of f too small for
+// its size stops it here, in the caller's goroutine, and not in a worker's.
+func (v *converter) run(out, f *codec.VideoFrame) {
+	cw, ch := f.ChromaSize()
+	_ = f.Y[(f.Height-1)*f.YStride+f.Width-1]
+	_ = f.Cb[(ch-1)*f.CStride+cw-1]
+	_ = f.Cr[(ch-1)*f.CStride+cw-1]
+	v.out, v.f, v.step = out, f, max(1, convertPiece/(2*f.Width))
+	if v.piece == nil {
+		v.piece = v.doPiece
+	}
+	v.crew.Run((ch+v.step-1)/v.step, runtime.GOMAXPROCS(0), v.piece)
+	v.out, v.f = nil, nil
+}
+
+// doPiece converts piece i.
+func (v *converter) doPiece(i, _ int) {
+	out, f := v.out, v.f
+	cw, ch := f.ChromaSize()
+	for cy := i * v.step; cy < min((i+1)*v.step, ch); cy++ {
+		cb, cr := f.Cb[cy*f.CStride:], f.Cr[cy*f.CStride:]
+		for y := 2 * cy; y < min(2*cy+2, f.Height); y++ {
+			kernels.ConvertLumaRow(out.Y[y*out.YStride:], f.Y[y*f.YStride:], cb, cr, f.Width, &v.c)
+		}
+		kernels.ConvertChromaRow(out.Cb[cy*out.CStride:], out.Cr[cy*out.CStride:], cb, cr, cw, &v.c)
+	}
 }
 
 // convertKeeping converts f as ConvertTo709Limited does, into the frame
