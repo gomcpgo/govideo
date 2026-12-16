@@ -120,6 +120,11 @@ func makeFilterAt(srcN, d0, d1 int, off, size float64) resampleFilter {
 // bytes however many there are. The zero value is ready to use; a Fitter
 // must not be used by two goroutines at once.
 type Fitter struct {
+	// PixelAspect is the width of the pictures' pixels over their height.
+	// Contain and Cover keep the shape the picture then has; Stretch takes
+	// no notice of it. Zero means square pixels.
+	PixelAspect float64
+
 	conv    *codec.VideoFrame // a picture of another matrix or range, converted
 	s       *scaler           // a pointer, so that a Fitter may be assigned (its workers hold on to the scaler)
 	filters []fitFilter
@@ -223,7 +228,7 @@ func fillFrame(f *codec.VideoFrame, y, cb, cr byte) {
 	fill(f.Cr, cr)
 }
 
-// Fit places a frame on a canvasW×canvasH canvas (square pixels assumed).
+// Fit places a frame of square pixels on a canvasW×canvasH canvas.
 // The input is converted to BT.709 limited range first, and the result is
 // always a new frame of exactly the canvas size in that format. A nil bg
 // means black. For one picture after another, a Fitter does the same
@@ -255,19 +260,24 @@ func (ft *Fitter) Fit(into, f *codec.VideoFrame, canvasW, canvasH int, mode FitM
 	tw, th := canvasW, canvasH
 	var sx, sy, dx, dy int
 	w, h := canvasW, canvasH
-	rx := float64(canvasW) / float64(f.Width)
+	// The width of the picture in pixels as wide as they are high.
+	fw := float64(f.Width)
+	if ft.PixelAspect > 0 {
+		fw *= ft.PixelAspect
+	}
+	rx := float64(canvasW) / fw
 	ry := float64(canvasH) / float64(f.Height)
 	switch mode {
 	case Stretch:
 	case Cover:
 		s := math.Max(rx, ry)
-		tw = max(canvasW, int(math.Round(float64(f.Width)*s)))
+		tw = max(canvasW, int(math.Round(fw*s)))
 		th = max(canvasH, int(math.Round(float64(f.Height)*s)))
 		sx, sy = ((tw-canvasW)/2)&^1, ((th-canvasH)/2)&^1
 	default:
 		s := math.Min(rx, ry)
-		fitDim := func(src, canvas int) int {
-			d := int(math.Round(float64(src) * s))
+		fitDim := func(src float64, canvas int) int {
+			d := int(math.Round(src * s))
 			d = max(1, min(d, canvas))
 			// An odd picture size inside a larger canvas would share its last
 			// chroma sample with the padding; round up to even to avoid a fringe.
@@ -276,7 +286,7 @@ func (ft *Fitter) Fit(into, f *codec.VideoFrame, canvasW, canvasH int, mode FitM
 			}
 			return d
 		}
-		tw, th = fitDim(f.Width, canvasW), fitDim(f.Height, canvasH)
+		tw, th = fitDim(fw, canvasW), fitDim(float64(f.Height), canvasH)
 		dx, dy = ((canvasW-tw)/2)&^1, ((canvasH-th)/2)&^1
 		w, h = tw, th
 	}

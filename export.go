@@ -268,6 +268,8 @@ func (b *build) segments(t *Timeline, pic *pictures, place func(*segment, span))
 				if sg.video, err = openVideo(b.ctx, m, vs, sg.origin+start, pic.slack, it.clip.Deinterlace, b.decs); err != nil {
 					return err
 				}
+				pw, ph := pixelShape(vs.Video)
+				sg.fitter.PixelAspect = pw / ph
 			default:
 				cv := pic.canvas
 				sg.still = process.Fit(codec.NewVideoFrame(cv.Width, cv.Height), cv.Width, cv.Height, process.Stretch, cv.Background)

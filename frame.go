@@ -82,20 +82,28 @@ func Frame(ctx context.Context, path string, o FrameOptions) (image.Image, error
 	return process.ToRGBA(f), nil
 }
 
+// pixelShape returns the width and the height of a pixel of a stream's
+// decoded frames, one of which is 1. Decoded frames are upright; the shape a
+// file states is that of the stored picture, before it is turned. A shape
+// beyond 16 to 1 is taken for a damaged header, and the pixels for square.
+func pixelShape(vi *videoprobe.VideoInfo) (w, h float64) {
+	sar := vi.SAR.Float()
+	if sar <= 1.0/16 || sar >= 16 {
+		return 1, 1
+	}
+	if vi.Rotation%180 != 0 {
+		return 1, sar
+	}
+	return sar, 1
+}
+
 // frameSize returns the size of the picture Frame makes of a decoded frame
 // of fw by fh (already upright).
 func frameSize(fw, fh int, vi *videoprobe.VideoInfo, o FrameOptions) (w, h int) {
 	// Pixels that are not square are made so by widening or narrowing the
-	// picture; the pixel shape is that of the stored picture, before it is
-	// turned.
-	dw, dh := float64(fw), float64(fh)
-	if sar := vi.SAR.Float(); sar > 0 && sar != 1 && sar < 16 && sar > 1.0/16 {
-		if vi.Rotation%180 != 0 {
-			dh *= sar
-		} else {
-			dw *= sar
-		}
-	}
+	// picture.
+	px, py := pixelShape(vi)
+	dw, dh := float64(fw)*px, float64(fh)*py
 	round := func(d float64) int { return max(1, min(int(math.Round(d)), maxFrameSide)) }
 	switch {
 	case o.Width > 0 && o.Height > 0:

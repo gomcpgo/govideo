@@ -190,6 +190,57 @@ func TestFrameOrientation(t *testing.T) {
 	}
 }
 
+// TestExportPixelShape checks that a clip whose pixels are not square is
+// exported in the shape it is shown in, upright or turned, and that Frame
+// gives it the same shape (govideo#68).
+func TestExportPixelShape(t *testing.T) {
+	oracle.Require(t)
+	dir := t.TempDir()
+	const w, h = 320, 180
+	for _, c := range []struct {
+		name, sar string
+		turn      string
+		fit       govideo.FitMode
+		x0, x1    int // the columns of the canvas the picture fills
+	}{
+		{"square", "1", "0", govideo.Contain, 40, 280},
+		{"wide", "4/3", "0", govideo.Contain, 0, 320},
+		{"narrow", "1/2", "0", govideo.Contain, 100, 220},
+		{"wide turned", "4/3", "90", govideo.Contain, 108, 210}, // 240 by 427, on even columns
+		{"narrow stretched", "1/2", "0", govideo.Stretch, 0, 320},
+		{"narrow covering", "1/2", "0", govideo.Cover, 0, 320},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in, stored, out := filepath.Join(dir, "in.mov"), filepath.Join(dir, "stored.mov"), filepath.Join(dir, "out.mov")
+			oracle.FFmpeg(t, "-y", "-f", "lavfi", "-i", "color=c=white:d=1:s=320x240:r=25", "-vf", "setsar="+c.sar,
+				"-c:v", "mjpeg", "-q:v", "2", "-pix_fmt", "yuvj420p", stored)
+			oracle.FFmpeg(t, "-y", "-display_rotation", c.turn, "-i", stored, "-c", "copy", in)
+			tl := govideo.NewTimeline(govideo.Canvas{Width: w, Height: h, FrameRate: govideo.R(25, 1), Fit: c.fit})
+			tl.AddClip(in, govideo.ClipOptions{})
+			if err := tl.Export(context.Background(), out, govideo.ExportOptions{Profile: govideo.ProfileIntermediate}); err != nil {
+				t.Fatal(err)
+			}
+			row := oracle.FFmpegOutput(t, "-i", out, "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-")[h/2*w:][:w]
+			x0, x1 := w, 0
+			for x, v := range row {
+				if v > 128 {
+					x0, x1 = min(x0, x), max(x1, x+1)
+				}
+			}
+			if x0 < c.x0-1 || x0 > c.x0+1 || x1 < c.x1-1 || x1 > c.x1+1 {
+				t.Errorf("the picture fills columns %d to %d, want %d to %d", x0, x1, c.x0, c.x1)
+			}
+			if c.fit != govideo.Contain {
+				return
+			}
+			b := frameAt(t, in, govideo.FrameOptions{Width: w, Height: h}).Bounds()
+			if d := b.Dx() - (x1 - x0); d < -2 || d > 2 {
+				t.Errorf("Frame makes it %d wide, Export %d", b.Dx(), x1-x0)
+			}
+		})
+	}
+}
+
 // TestFrameErrors checks what Frame refuses, and how.
 func TestFrameErrors(t *testing.T) {
 	dir := t.TempDir()

@@ -886,6 +886,70 @@ func TestFitterMatchesFit(t *testing.T) {
 	}
 }
 
+// TestFitPixelAspect checks where a picture of pixels that are not square
+// lies on the canvas, and that square pixels, stated or not, give Fit's bytes.
+func TestFitPixelAspect(t *testing.T) {
+	src := codec.NewVideoFrame(64, 48)
+	fillFrame(src, 200, 128, 128)
+	// bounds returns the edges of what is lighter than the background.
+	bounds := func(f *codec.VideoFrame) (x0, y0, x1, y1 int) {
+		x0, y0 = f.Width, f.Height
+		for y := 0; y < f.Height; y++ {
+			for x := 0; x < f.Width; x++ {
+				if f.Y[y*f.YStride+x] > 100 {
+					x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x+1), max(y1, y+1)
+				}
+			}
+		}
+		return
+	}
+	for _, c := range []struct {
+		aspect         float64
+		mode           FitMode
+		x0, y0, x1, y1 int
+	}{
+		{0, Contain, 40, 0, 280, 180},
+		{1, Contain, 40, 0, 280, 180},
+		{4.0 / 3, Contain, 0, 0, 320, 180}, // 4:3 stored, shown at 16:9
+		{0.5, Contain, 100, 0, 220, 180},   // 2:3
+		{3, Contain, 0, 50, 320, 130},      // 4:1
+		{4.0 / 3, Stretch, 0, 0, 320, 180},
+		{0.5, Stretch, 0, 0, 320, 180},
+		{0.5, Cover, 0, 0, 320, 180},
+	} {
+		ft := Fitter{PixelAspect: c.aspect}
+		out := ft.Fit(nil, src, 320, 180, c.mode, nil)
+		if x0, y0, x1, y1 := bounds(out); x0 != c.x0 || y0 != c.y0 || x1 != c.x1 || y1 != c.y1 {
+			t.Errorf("aspect %g, mode %d: the picture is at %d,%d to %d,%d, want %d,%d to %d,%d",
+				c.aspect, c.mode, x0, y0, x1, y1, c.x0, c.y0, c.x1, c.y1)
+		}
+	}
+	// Cover crops by the shape shown: a picture of pixels twice as wide as
+	// high is the one of twice the width.
+	noise := randomFrame(64, 48, 3)
+	for _, mode := range []FitMode{Contain, Cover, Stretch} {
+		square := Fitter{PixelAspect: 1}
+		want, got := Fit(noise, 101, 60, mode, nil), square.Fit(nil, noise, 101, 60, mode, nil)
+		if !bytes.Equal(want.Y, got.Y) || !bytes.Equal(want.Cb, got.Cb) || !bytes.Equal(want.Cr, got.Cr) {
+			t.Errorf("mode %d: square pixels stated as such change the picture", mode)
+		}
+	}
+	// A ramp across the picture: 4:3 of pixels 2:1 is 8:3, of which a 4:3
+	// canvas shows the middle half.
+	ramp := codec.NewVideoFrame(64, 48)
+	fillFrame(ramp, 0, 128, 128)
+	for y := 0; y < 48; y++ {
+		for x := 0; x < 64; x++ {
+			ramp.Y[y*ramp.YStride+x] = byte(20 + 3*x)
+		}
+	}
+	wide := Fitter{PixelAspect: 2}
+	out := wide.Fit(nil, ramp, 128, 96, Cover, nil)
+	if l, r := int(out.Y[0]), int(out.Y[127]); l < 20+3*15 || l > 20+3*17 || r < 20+3*46 || r > 20+3*48 {
+		t.Errorf("cover of wide pixels shows the ramp from %d to %d, want its middle half (%d to %d)", l, r, 20+3*16, 20+3*47)
+	}
+}
+
 // TestConvertInto checks that a picture converted into a frame handed back
 // is the picture ConvertTo709Limited gives, whatever the frame held and
 // whatever its size was, that a frame of the size allocates nothing, and

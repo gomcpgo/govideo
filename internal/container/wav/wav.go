@@ -17,8 +17,11 @@ type File struct {
 	SampleRate int
 	Bits       int
 	BlockAlign int
-	DataOffset int64
-	DataSize   int64
+	// ChannelMask says which speaker each channel is for
+	// (WAVE_FORMAT_EXTENSIBLE dwChannelMask); 0 if the file does not.
+	ChannelMask uint32
+	DataOffset  int64
+	DataSize    int64
 }
 
 // ErrNotWAV reports that the input is not a supported RIFF/WAVE file.
@@ -72,6 +75,7 @@ func Open(ctx context.Context, r io.ReaderAt, size int64) (*File, error) {
 			f.BlockAlign = int(le.Uint16(b[12:]))
 			f.Bits = int(le.Uint16(b[14:]))
 			if tag == 0xfffe && n >= 40 {
+				f.ChannelMask = le.Uint32(b[20:])
 				tag = le.Uint16(b[24:]) // first two bytes of the SubFormat GUID
 			}
 			switch tag {
