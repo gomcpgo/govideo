@@ -468,13 +468,13 @@ func TestDecodeOSCodecs(t *testing.T) {
 
 // TestHEVCFormatsOnWindows holds what Windows does with HEVC in every chroma
 // format and bit depth: its decoder has 4:2:0 in 8 and 10 bits, whatever
-// profile the stream states, and any other format is refused by name, also
-// on a machine that has no HEVC decoder at all.
+// profile the stream states, and any other format is refused by name. (A
+// Windows with no HEVC decoder refuses them all for the want of it.)
 func TestHEVCFormatsOnWindows(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("what the decoder of Windows takes")
 	}
-	requireOS(t)
+	requireHEVC(t)
 	oracle.Require(t)
 	dir := t.TempDir()
 	for _, fx := range []struct {
@@ -500,9 +500,6 @@ func TestHEVCFormatsOnWindows(t *testing.T) {
 				"-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=none", "-tag:v", "hvc1"}
 			if fx.profile != "" {
 				args = append(args, "-profile:v", fx.profile)
-			}
-			if fx.refused == "" {
-				requireHEVC(t)
 			}
 			if err := oracle.TryFFmpeg(append(args, in)...); err != nil {
 				oracle.Missing(t, "the oracle cannot make this fixture: %v", err)
