@@ -104,18 +104,21 @@ func TestVP9AgainstFFmpeg(t *testing.T) {
 		{name: "one_superblock", size: "64x64"},
 		{name: "smaller_than_a_block", size: "10x6"},
 		// Tiles: the picture in four columns, and in two columns and four
-		// rows.
+		// rows. The columns are decoded at the same time, and frames that
+		// adapt their probabilities need what was counted in all of them.
 		{name: "tile_columns", size: "1280x64", args: []string{"-tile-columns", "2"}},
-		{name: "tiles", size: "704x288", args: []string{"-tile-columns", "1", "-tile-rows", "2"}},
+		{name: "tile_columns_adapting", size: "1280x64", args: []string{"-tile-columns", "2", "-frame-parallel", "0"}},
+		{name: "tiles_adapting", size: "704x288", args: []string{"-tile-columns", "1", "-tile-rows", "2", "-frame-parallel", "0"}},
 		// Frames that are not shown, each in one packet with the shown
 		// frame after it, and a stream without any.
 		{name: "altref", size: "320x240", args: []string{"-auto-alt-ref", "1", "-lag-in-frames", "16"}},
 		{name: "no_altref", size: "320x240", args: []string{"-auto-alt-ref", "0", "-lag-in-frames", "0"}},
 		{name: "lossless", size: "320x240", args: []string{"-lossless", "1"}},
 		// Frames that do not take their probabilities from the frames
-		// before, and frames that do not adapt them.
+		// before, and frames that adapt them (which the encoder does not
+		// do unless it is asked to).
 		{name: "resilient", size: "320x240", args: []string{"-error-resilient", "1"}},
-		{name: "parallel", size: "320x240", args: []string{"-frame-parallel", "1"}},
+		{name: "adapting", size: "320x240", args: []string{"-frame-parallel", "0"}},
 		// The encoder's fastest mode, and segments: by the detail of the
 		// picture, and to refresh it a part at a time.
 		{name: "realtime", size: "320x240", args: []string{"-deadline", "realtime", "-cpu-used", "8"}},

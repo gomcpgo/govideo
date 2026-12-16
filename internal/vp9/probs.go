@@ -1,5 +1,7 @@
 package vp9
 
+import "unsafe"
+
 // probabilities are the tables the syntax elements are read with. A stream
 // keeps four sets of them, the frame contexts, and a frame starts from one
 // (section 7.2).
@@ -66,6 +68,16 @@ type counts struct {
 	mvHp         [2][2]uint32
 	token        [4][2][2][6][6][3]uint32
 	moreCoefs    [4][2][2][6][6][2]uint32
+}
+
+// add adds the counts of another part of the frame. The struct is arrays of
+// uint32 and nothing else, and is added as one.
+func (c *counts) add(o *counts) {
+	const n = unsafe.Sizeof(counts{}) / 4
+	to, from := (*[n]uint32)(unsafe.Pointer(c)), (*[n]uint32)(unsafe.Pointer(o))
+	for i, v := range from {
+		to[i] += v
+	}
 }
 
 // mergeProb moves a probability towards what was seen: a boolean read as

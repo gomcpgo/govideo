@@ -3,6 +3,8 @@ package vp9
 import (
 	"errors"
 	"fmt"
+
+	"github.com/gomcpgo/govideo/internal/crew"
 )
 
 // Sizes of blocks, as the stream numbers them: width by height in samples.
@@ -208,12 +210,18 @@ type Decoder struct {
 
 	// The frame being decoded.
 	hdr
-	probs  probabilities
-	counts counts
-	cur    *Frame
-	mi     []miInfo
-	tile
-	block
+	probs    probabilities
+	cur      *Frame
+	mi       []miInfo
+	tileData [][]byte      // of each tile, row by row
+	tiles    []tileDecoder // one for each column of tiles
+	crew     crew.Crew     // decodes the columns, then filters the rows
+
+	// What is remembered of the blocks above for choosing probabilities
+	// (section 7.4).
+	aboveNonzero   [3][]uint8 // by 4 samples: whether the transform block there had coefficients
+	abovePartition []uint8
+	aboveSegPred   []uint8
 }
 
 // hdr is what the two headers of a frame state.
@@ -334,7 +342,6 @@ func (d *Decoder) Decode(data []byte) (*Frame, error) {
 	if !d.saved[d.contextIdx] {
 		return nil, ErrNoKeyFrame
 	}
-	d.counts = counts{}
 	if err := d.compressedHeader(rest[:size]); err != nil {
 		return nil, err
 	}
@@ -361,6 +368,10 @@ func (d *Decoder) Decode(data []byte) (*Frame, error) {
 	// The probabilities the frames after this one start from (section
 	// 6.1.2): those this frame started from, drawn towards what was read.
 	if !d.errorRes && !d.parallel {
+		seen := &d.tiles[0].counts
+		for i := range d.tiles[1:] {
+			seen.add(&d.tiles[1+i].counts)
+		}
 		start := &d.contexts[d.contextIdx]
 		tx, skip := d.probs.tx, d.probs.skip
 		d.probs = *start
@@ -369,10 +380,10 @@ func (d *Decoder) Decode(data []byte) (*Frame, error) {
 		if !d.intra && d.lastKey {
 			factor = 128
 		}
-		d.probs.adaptCoef(&d.counts, factor)
+		d.probs.adaptCoef(seen, factor)
 		if !d.intra {
 			d.probs.tx, d.probs.skip = start.tx, start.skip
-			d.probs.adaptOthers(&d.counts, d.filter == filterSwitchable, d.txMode == txSelect, d.highPrecision)
+			d.probs.adaptOthers(seen, d.filter == filterSwitchable, d.txMode == txSelect, d.highPrecision)
 		}
 	}
 	if d.refreshContext {

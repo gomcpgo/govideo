@@ -17,7 +17,8 @@ var ErrVP9Profile = errors.New("native: VP9 profile not supported (profile 0 onl
 // frame after it); it gives one picture at most, the last its frames show.
 // The frames of a stream that starts between key frames give none, up to
 // the first frame that needs nothing before it. Pictures are of the size
-// their frame states, which may change in the course of a stream.
+// their frame states, which may change in the course of a stream. A frame
+// is decoded on all the processors, as far as its tiles allow.
 type VP9Decoder struct {
 	dec    *vp9.Decoder
 	matrix int

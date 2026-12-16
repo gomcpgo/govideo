@@ -1,5 +1,7 @@
 package vp9
 
+import "runtime"
+
 // loopFilterInit works out the filter level for each segment, reference
 // frame and kind of mode (section 8.8.1).
 func (d *Decoder) loopFilterInit() {
@@ -32,15 +34,34 @@ func (d *Decoder) loopFilterInit() {
 // loopFilter smooths the edges between the blocks of the decoded frame
 // (section 8.8): a superblock at a time, in each the three planes, and in
 // each plane first the edges between columns and then those between rows.
+//
+// The rows of superblocks are filtered at the same time, each behind the
+// one above it. A superblock reads and changes samples of the one above,
+// near the edge between them, and the one to the right of that changes the
+// last of those columns: so it waits until both are done.
 func (d *Decoder) loopFilter() {
-	for row := 0; row < d.miRows; row += 8 {
-		for col := 0; col < d.miCols; col += 8 {
-			for plane := 0; plane < 3; plane++ {
-				d.filterEdges(plane, 0, row, col)
-				d.filterEdges(plane, 1, row, col)
-			}
-		}
+	rows, cols := (d.miRows+7)>>3, (d.miCols+7)>>3
+	done := make([]chan struct{}, rows) // for each row, something for every superblock done
+	for i := range done {
+		done[i] = make(chan struct{}, cols)
 	}
+	d.crew.Run(rows, runtime.GOMAXPROCS(0), func(row, _ int) {
+		for col := range cols {
+			if row > 0 {
+				if col == 0 {
+					<-done[row-1]
+				}
+				if col+1 < cols {
+					<-done[row-1]
+				}
+			}
+			for plane := 0; plane < 3; plane++ {
+				d.filterEdges(plane, 0, row*8, col*8)
+				d.filterEdges(plane, 1, row*8, col*8)
+			}
+			done[row] <- struct{}{}
+		}
+	})
 }
 
 // filterEdges filters the edges of one direction in one plane of the

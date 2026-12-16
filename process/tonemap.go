@@ -6,6 +6,7 @@ import (
 	"runtime"
 
 	"github.com/gomcpgo/govideo/codec"
+	"github.com/gomcpgo/govideo/internal/crew"
 	"github.com/gomcpgo/govideo/internal/kernels"
 )
 
@@ -82,7 +83,7 @@ type ToneMapper struct {
 	rows [][]float32 // each worker's rows of colour differences
 
 	// The picture being mapped, cut into bands of chroma rows for the crew.
-	crew  crew
+	crew  crew.Crew
 	piece func(i, worker int) // m.doBand, made once
 	dst   *codec.VideoFrame
 	src   *codec.DeepFrame
@@ -195,7 +196,7 @@ func (m *ToneMapper) Map(dst *codec.VideoFrame, src *codec.DeepFrame) *codec.Vid
 	if workers > 1 {
 		m.bands = min(4*workers, most) // about four bands a worker
 	}
-	m.crew.run(m.bands, workers, m.piece)
+	m.crew.Run(m.bands, workers, m.piece)
 	m.dst, m.src = nil, nil
 	return dst
 }

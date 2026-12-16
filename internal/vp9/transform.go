@@ -244,7 +244,7 @@ func transform1(t []int32, n int, sine bool) {
 // reconstruct adds to the samples of a transform block at (x, y) what its
 // coefficients, of which the first eob of the scan were read, come to
 // (section 8.6.2).
-func (d *Decoder) reconstruct(plane, x, y int, txSize uint8, eob int) {
+func (d *tileDecoder) reconstruct(plane, x, y int, txSize uint8, eob int) {
 	b := &d.block
 	n := 2 + int(txSize)
 	n0 := 1 << n

@@ -1,85 +1,112 @@
 package vp9
 
-import "errors"
+import (
+	"errors"
+	"runtime"
+)
 
-// tile is the state of the tile being decoded: where it lies, in units of
-// 8 samples, and what is remembered of the blocks above and to the left
-// for choosing probabilities (section 7.4).
-type tile struct {
-	bd                        boolDecoder
-	miRowStart, miRowEnd      int
-	miColStart, miColEnd      int
-	aboveNonzero, leftNonzero [3][]uint8 // by 4 samples: whether the transform block there had coefficients
-	abovePartition, leftPart  []uint8
-	aboveSegPred, leftSegPred []uint8
-	err                       error // the first thing found wrong in the frame
+// tileDecoder decodes the tiles of one column of them, from the top of the
+// frame down. The columns of a frame are decoded at the same time, each by
+// a tileDecoder of its own: of the frame's state, which the Decoder holds,
+// it only reads what the headers and the frames before have set, and
+// writes only the part of the picture, of the blocks' records and of the
+// above contexts that lies in its column. Nothing it reads lies in another
+// column of this frame.
+type tileDecoder struct {
+	*Decoder
+	bd                    boolDecoder
+	miColStart, miColEnd  int        // the column, in units of 8 samples
+	leftNonzero           [3][]uint8 // as aboveNonzero, for the blocks to the left
+	leftPart, leftSegPred []uint8
+	counts                counts
+	err                   error // the first thing found wrong in the column
+	block
+}
+
+// tileOffset returns where tile n starts in a frame of mis units of 8
+// samples across, or down, which is divided into 1<<log2 tiles that way.
+func tileOffset(n, mis, log2 int) int {
+	return min(n*((mis+7)>>3)>>log2<<3, mis)
 }
 
 // decodeTiles decodes the tiles of a frame, which are the data after the
 // two headers: each but the last after its size in four bytes (section
 // 6.4).
 func (d *Decoder) decodeTiles(data []byte) error {
+	tileCols, tileRows := 1<<d.tileColsLog2, 1<<d.tileRowsLog2
+	d.tileData = d.tileData[:0]
+	for i := range tileCols * tileRows {
+		size := len(data)
+		if i < tileCols*tileRows-1 {
+			if len(data) < 4 {
+				return errShort
+			}
+			size = int(data[0])<<24 | int(data[1])<<16 | int(data[2])<<8 | int(data[3])
+			data = data[4:]
+			if size > len(data) {
+				return errShort
+			}
+		}
+		d.tileData = append(d.tileData, data[:size])
+		data = data[size:]
+	}
+
 	cols, rows := (d.miCols+7)>>3<<3, (d.miRows+7)>>3<<3
-	if len(d.abovePartition) != cols || len(d.leftPart) != rows {
+	if len(d.tiles) != tileCols || len(d.abovePartition) != cols || len(d.tiles[0].leftPart) != rows {
+		d.abovePartition, d.aboveSegPred = make([]uint8, cols), make([]uint8, cols)
 		for i := range d.aboveNonzero {
 			d.aboveNonzero[i] = make([]uint8, 2*cols)
-			d.leftNonzero[i] = make([]uint8, 2*rows)
 		}
-		d.abovePartition, d.leftPart = make([]uint8, cols), make([]uint8, rows)
-		d.aboveSegPred, d.leftSegPred = make([]uint8, cols), make([]uint8, rows)
+		d.tiles = make([]tileDecoder, tileCols)
+		for i := range d.tiles {
+			t := &d.tiles[i]
+			t.Decoder = d
+			t.leftPart, t.leftSegPred = make([]uint8, rows), make([]uint8, rows)
+			for k := range t.leftNonzero {
+				t.leftNonzero[k] = make([]uint8, 2*rows)
+			}
+		}
 	}
 	for i := range d.aboveNonzero {
 		clear(d.aboveNonzero[i])
 	}
 	clear(d.abovePartition)
 	clear(d.aboveSegPred)
-	d.err = nil
 	d.loopFilterInit()
 
-	offset := func(n, mis, log2 int) int {
-		return min(n*((mis+7)>>3)>>log2<<3, mis)
-	}
-	tileCols, tileRows := 1<<d.tileColsLog2, 1<<d.tileRowsLog2
-	for tr := 0; tr < tileRows; tr++ {
-		for tc := 0; tc < tileCols; tc++ {
-			size := len(data)
-			if tr < tileRows-1 || tc < tileCols-1 {
-				if len(data) < 4 {
-					return errShort
-				}
-				size = int(data[0])<<24 | int(data[1])<<16 | int(data[2])<<8 | int(data[3])
-				data = data[4:]
-				if size > len(data) {
-					return errShort
-				}
-			}
-			d.miRowStart, d.miRowEnd = offset(tr, d.miRows, d.tileRowsLog2), offset(tr+1, d.miRows, d.tileRowsLog2)
-			d.miColStart, d.miColEnd = offset(tc, d.miCols, d.tileColsLog2), offset(tc+1, d.miCols, d.tileColsLog2)
-			if err := d.bd.init(data[:size]); err != nil {
-				return err
-			}
-			data = data[size:]
-			for r := d.miRowStart; r < d.miRowEnd; r += 8 {
-				for i := range d.leftNonzero {
-					clear(d.leftNonzero[i])
-				}
-				clear(d.leftPart)
-				clear(d.leftSegPred)
-				for c := d.miColStart; c < d.miColEnd; c += 8 {
-					d.decodePartition(r, c, block64x64)
-				}
-			}
-			if d.err != nil {
-				return d.err
-			}
+	d.crew.Run(tileCols, runtime.GOMAXPROCS(0), func(i, _ int) { d.tiles[i].decodeColumn(i) })
+	for i := range d.tiles {
+		if err := d.tiles[i].err; err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
+// decodeColumn decodes column tc of the frame's tiles.
+func (d *tileDecoder) decodeColumn(tc int) {
+	d.miColStart, d.miColEnd = tileOffset(tc, d.miCols, d.tileColsLog2), tileOffset(tc+1, d.miCols, d.tileColsLog2)
+	d.counts, d.err = counts{}, nil
+	for tr := 0; tr < 1<<d.tileRowsLog2 && d.err == nil; tr++ {
+		if d.err = d.bd.init(d.tileData[tr<<d.tileColsLog2+tc]); d.err != nil {
+			return
+		}
+		for r := tileOffset(tr, d.miRows, d.tileRowsLog2); r < tileOffset(tr+1, d.miRows, d.tileRowsLog2); r += 8 {
+			for i := range d.leftNonzero {
+				clear(d.leftNonzero[i])
+			}
+			clear(d.leftPart)
+			clear(d.leftSegPred)
+			for c := d.miColStart; c < d.miColEnd; c += 8 {
+				d.decodePartition(r, c, block64x64)
+			}
+		}
+	}
+}
+
 // decodePartition reads how the square block of the given size at (r, c)
 // is divided, and decodes its parts (section 6.4.3).
-func (d *Decoder) decodePartition(r, c int, size uint8) {
+func (d *tileDecoder) decodePartition(r, c int, size uint8) {
 	if r >= d.miRows || c >= d.miCols {
 		return
 	}
@@ -151,10 +178,10 @@ func (d *Decoder) decodePartition(r, c int, size uint8) {
 	}
 }
 
-// fail records the first thing found wrong in a frame. Decoding goes on to
-// the end of the tile, reading what it reads, and the frame is then
-// refused.
-func (d *Decoder) fail(err error) {
+// fail records the first thing found wrong in a column of tiles. Decoding
+// goes on to the end of the tile, reading what it reads, and the frame is
+// then refused.
+func (d *tileDecoder) fail(err error) {
 	if d.err == nil {
 		d.err = err
 	}
@@ -162,7 +189,7 @@ func (d *Decoder) fail(err error) {
 
 // decodeBlock decodes the block of the given size at (r, c): how it is
 // predicted, then its samples (section 6.4.4).
-func (d *Decoder) decodeBlock(r, c int, size uint8) {
+func (d *tileDecoder) decodeBlock(r, c int, size uint8) {
 	b := &d.block
 	b.miRow, b.miCol, b.miSize = r, c, size
 	b.availU, b.availL = r > 0, c > d.miColStart
