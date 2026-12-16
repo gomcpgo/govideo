@@ -9,7 +9,8 @@ import (
 // ToStereo maps interleaved audio with the given channel count to
 // interleaved stereo. Mono is duplicated; stereo is copied. Multichannel
 // input is assumed to be in the usual order (L R C LFE Ls Rs [more
-// surround pairs]) and is downmixed with the ITU-R BS.775 coefficients:
+// surround pairs]; of seven channels, 6.1, L R C LFE Cs Ls Rs, as WAVE, FLAC
+// and Opus have them) and is downmixed with the ITU-R BS.775 coefficients:
 // front left and right at unity, the centre and surrounds at -3 dB, the LFE
 // dropped. The matrix is not normalised, so the programme keeps the level
 // other players give it (normalising cost 7.7 dB for 5.1); a loud mix can
@@ -44,6 +45,10 @@ func ToStereo(in []float32, channels int) []float32 {
 	case channels == 5: // L R C Ls Rs
 		gl[2], gr[2] = a, a
 		gl[3], gr[4] = a, a
+	case channels == 7: // L R C LFE Cs Ls Rs
+		gl[2], gr[2] = a, a
+		gl[4], gr[4] = a, a
+		gl[5], gr[6] = a, a
 	default: // L R C LFE then alternating left/right surrounds
 		gl[2], gr[2] = a, a
 		for c := 4; c < channels; c++ {

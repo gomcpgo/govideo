@@ -177,9 +177,17 @@ func corpusVideo(t *testing.T, dir string) {
 		profiles["compatible.mp4"] = govideo.ProfileCompatible
 	}
 	tmp := t.TempDir()
-	const fit = "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,fps=30,"
 	for _, in := range corpusFiles(t, dir) {
 		name := filepath.Base(in)
+		fit := "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,fps=30,"
+		// The oracle's scale filter goes by the count of samples: pixels that
+		// are not square are made so first. One file states no pixel shape but
+		// a display matrix that turns the picture and doubles one side: the
+		// oracle makes a shape of that, and the wrong way round (3:1);
+		// AVFoundation, as govideo, takes the matrix for a turn alone.
+		if name != "rot_displaymatrix.mov" {
+			fit = "scale=iw*sar:ih,setsar=1," + fit
+		}
 		for suffix, profile := range profiles {
 			t.Run(name+"/"+suffix, func(t *testing.T) {
 				tl := govideo.NewTimeline(govideo.Canvas{Width: 640, Height: 360, FrameRate: govideo.R(30, 1)})

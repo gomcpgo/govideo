@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -206,6 +207,9 @@ func TestMultichannelAACOrder(t *testing.T) {
 		{"5.1", "BL", h, 0}, {"5.1", "BR", 0, h}, {"5.1", "LFE", 0, 0},
 		{"7.1", "FL", 1, 0}, {"7.1", "FR", 0, 1}, {"7.1", "FC", h, h}, {"7.1", "LFE", 0, 0},
 		{"7.1", "SL", h, 0}, {"7.1", "SR", 0, h}, {"7.1", "BL", h, 0}, {"7.1", "BR", 0, h},
+		// The oracle writes 6.1 as 6.1(back): the same seven places.
+		{"6.1(back)", "FL", 1, 0}, {"6.1(back)", "FR", 0, 1}, {"6.1(back)", "FC", h, h}, {"6.1(back)", "LFE", 0, 0},
+		{"6.1(back)", "BL", h, 0}, {"6.1(back)", "BR", 0, h}, {"6.1(back)", "BC", h, h},
 	} {
 		t.Run(c.layout+"_"+c.channel, func(t *testing.T) {
 			in := filepath.Join(dir, c.layout+c.channel+".m4a")
@@ -218,12 +222,12 @@ func TestMultichannelAACOrder(t *testing.T) {
 			tl.AddAudio(in, govideo.AudioOptions{})
 			out := filepath.Join(dir, c.layout+c.channel+".mov")
 			err := tl.Export(context.Background(), out, govideo.ExportOptions{Profile: govideo.ProfileIntermediate})
-			if runtime.GOOS == "windows" && c.layout == "7.1" {
-				// The AAC decoder of Windows goes up to six channels: eight
+			if runtime.GOOS == "windows" && c.layout != "5.1" {
+				// The AAC decoder of Windows goes up to six channels: more
 				// are a codec the machine lacks, and are refused as one.
 				var cu *govideo.ErrCodecUnavailable
 				if !errors.As(err, &cu) || cu.Codec != "aac" || cu.Op != govideo.Decode || cu.Reason == "" {
-					t.Errorf("7.1 AAC on Windows: %v, want ErrCodecUnavailable for aac decode", err)
+					t.Errorf("%s AAC on Windows: %v, want ErrCodecUnavailable for aac decode", c.layout, err)
 				}
 				return
 			}
@@ -252,6 +256,47 @@ func TestMultichannelAACOrder(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestSixOneOrder checks the stereo downmix of 6.1 sound in both orders files
+// have it in: the back centre ahead of the side pair (6.1), and after a back
+// pair (6.1(back)), which a WAVE file's channel mask and a FLAC file's tag
+// state (govideo#68).
+func TestSixOneOrder(t *testing.T) {
+	oracle.Require(t)
+	dir := t.TempDir()
+	const h = math.Sqrt2 / 2
+	gains := map[string][2]float64{"FL": {1, 0}, "FR": {0, 1}, "FC": {h, h}, "LFE": {0, 0},
+		"BC": {h, h}, "SL": {h, 0}, "SR": {0, h}, "BL": {h, 0}, "BR": {0, h}}
+	for _, layout := range []string{"6.1", "6.1(back)"} {
+		channels := []string{"FL", "FR", "FC", "LFE", "BC", "SL", "SR"}
+		if layout == "6.1(back)" {
+			channels = []string{"FL", "FR", "FC", "LFE", "BL", "BR", "BC"}
+		}
+		for ext, enc := range map[string]string{"wav": "pcm_s16le", "flac": "flac"} {
+			for _, ch := range channels {
+				t.Run(layout+"_"+ch+"."+ext, func(t *testing.T) {
+					in, out := filepath.Join(dir, "in."+ext), filepath.Join(dir, "out.wav")
+					oracle.FFmpeg(t, "-y", "-f", "lavfi", "-i", "sine=f=440:d=1:r=48000", "-af", "pan="+layout+"|"+ch+"=c0", "-c:a", enc, in)
+					tl := govideo.NewTimeline(govideo.Canvas{})
+					tl.AddClip(in, govideo.ClipOptions{})
+					if err := tl.ExportAudio(context.Background(), out, govideo.AudioExportOptions{}); err != nil {
+						t.Fatal(err)
+					}
+					for side, want := range gains[ch] {
+						var sum float64
+						for _, v := range oracle.Audio(t, out, "0:a:0", "-af", "pan=mono|c0=c"+strconv.Itoa(side))[4800:38400] {
+							sum += float64(v) * float64(v)
+						}
+						// lavfi's sine has a peak of 1/8.
+						if got := math.Sqrt(sum/33600) / (0.125 / math.Sqrt2); math.Abs(got-want) > 0.01 {
+							t.Errorf("side %d has the tone at %.3f, want %.3f", side, got, want)
+						}
+					}
+				})
+			}
+		}
 	}
 }
 

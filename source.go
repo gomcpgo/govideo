@@ -587,6 +587,10 @@ type audioStream struct {
 	codec   string // codec and profile, for error messages
 	profile string
 
+	// backCentreLast says that the seven channels of the decoder's samples
+	// are in the order of 6.1(back), and not in that of 6.1.
+	backCentreLast bool
+
 	// After a seek: the presentation time of the stream's first packet,
 	// which reading did not start at, and how many sample frames, at the
 	// decoder's rate, were passed over.
@@ -692,6 +696,11 @@ func openAudio(ctx context.Context, m *media, s *videoprobe.Stream, trim time.Du
 		return nil, err
 	}
 	a := &audioStream{rd: rd, dec: dec, skip: durToFrames(trim), codec: s.Codec, profile: s.Profile}
+	// PCM and FLAC come out in the file's order; the AAC decoder has put its
+	// channels in that of 6.1.
+	if s.Codec == "flac" || strings.HasPrefix(s.Codec, "pcm_") {
+		a.backCentreLast = s.Audio.ChannelLayout == "6.1(back)"
+	}
 	if s.Codec == "opus" {
 		if h, err := codechdr.ParseOpusHeader(m.config(s, "dOps")); err == nil {
 			a.preSkip = int64(h.PreSkip)
@@ -902,6 +911,11 @@ func (a *audioStream) read(dst []float32) (int, error) {
 				// stream's: the resampler is told which it is, and says
 				// which output frame it will start with.
 				a.lead(a.rs.StartAt(max(a.passed-a.preSkip, 0)))
+			}
+			if a.backCentreLast {
+				for s := fr.Samples; len(s) >= 7; s = s[7:] {
+					s[4], s[5], s[6] = s[6], s[4], s[5]
+				}
 			}
 			out = a.rs.Process(process.ToStereo(fr.Samples, fr.Channels))
 		}

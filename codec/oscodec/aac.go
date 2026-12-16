@@ -29,7 +29,8 @@ func abs(v int) int {
 }
 
 // aacChannelOrder maps, per channel count, each output position in the
-// conventional order (L R C LFE Ls Rs, then extra surround pairs) to its
+// conventional order (L R C LFE Ls Rs, then extra surround pairs; with a
+// single back centre, L R C LFE Cs Ls Rs) to its
 // position in the order AAC codes the channels (centre first, LFE last:
 // ISO/IEC 14496-3 Table 1.19), which is the order the decoder delivers.
 //
@@ -45,6 +46,7 @@ var aacChannelOrder = map[int][]int{
 	4: {1, 2, 0, 3},             // C L R Cs
 	5: {1, 2, 0, 3, 4},          // C L R Ls Rs
 	6: {1, 2, 0, 5, 3, 4},       // C L R Ls Rs LFE
+	7: {1, 2, 0, 6, 5, 3, 4},    // C L R Ls Rs Cs LFE
 	8: {1, 2, 0, 7, 3, 4, 5, 6}, // C L R Ls Rs Lb Rb LFE
 }
 

@@ -3,6 +3,7 @@ package videoprobe
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -214,7 +215,7 @@ func fromWAV(f *wav.File) *Info {
 		Duration: ticks(f.Frames(), int64(f.SampleRate)),
 		BitRate:  int64(f.SampleRate) * int64(f.BlockAlign) * 8,
 		Audio: &AudioInfo{SampleRate: f.SampleRate, Channels: f.Channels, BitDepth: f.Bits,
-			ChannelLayout: defaultLayout(f.Channels)},
+			ChannelLayout: maskLayout(f.ChannelMask, f.Channels)},
 	}
 	return &Info{Format: "wav", Duration: s.Duration, Tags: map[string]string{}, Streams: []Stream{s}}
 }
@@ -245,6 +246,10 @@ func fromFLAC(f *flac.File) *Info {
 	}
 	if a, err := codechdr.ParseFLACStreamInfo(f.StreamInfo); err == nil {
 		applyAudio(&s, a)
+	}
+	// Channels in another order than the format's own are stated in a tag.
+	if mask, err := strconv.ParseUint(f.Tags["waveformatextensible_channel_mask"], 0, 32); err == nil && f.Channels == 7 {
+		s.Audio.ChannelLayout = maskLayout(uint32(mask), f.Channels)
 	}
 	if f.BlockSize > 0 {
 		s.Frames = (f.Samples + int64(f.BlockSize) - 1) / int64(f.BlockSize)
@@ -342,7 +347,7 @@ func fromAVI(f *avi.File) *Info {
 				s.BitRate = int64(t.SampleRate) * int64(t.BlockAlign) * 8
 			}
 			s.Audio = &AudioInfo{SampleRate: t.SampleRate, Channels: t.Channels, BitDepth: t.BitsPerSample,
-				ChannelLayout: defaultLayout(t.Channels)}
+				ChannelLayout: maskLayout(t.ChannelMask, t.Channels)}
 		}
 		if s.Kind == Video || s.Kind == Audio {
 			if first || s.StartTime < info.StartTime {

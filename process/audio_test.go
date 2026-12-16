@@ -264,11 +264,21 @@ func TestToStereo(t *testing.T) {
 	}
 	// The matrix is not normalised: the front channels pass at unity, as in
 	// ITU-R BS.775, whatever the channel count.
-	for _, ch := range []int{3, 4, 5, 6, 8} {
+	for _, ch := range []int{3, 4, 5, 6, 7, 8} {
 		in := make([]float32, ch)
 		in[0] = 0.5
 		if out := ToStereo(in, ch); out[0] != 0.5 || out[1] != 0 {
 			t.Errorf("%d channels: front left 0.5 came out as %v, want unity gain", ch, out)
+		}
+	}
+	// 6.1 (L R C LFE Cs Ls Rs) has one back channel, heard on both sides, and
+	// the side pair after it.
+	for c, want := range [][2]float32{{1, 0}, {0, 1}, {math.Sqrt2 / 2, math.Sqrt2 / 2}, {0, 0},
+		{math.Sqrt2 / 2, math.Sqrt2 / 2}, {math.Sqrt2 / 2, 0}, {0, math.Sqrt2 / 2}} {
+		in := make([]float32, 7)
+		in[c] = 1
+		if out := ToStereo(in, 7); out[0] != want[0] || out[1] != want[1] {
+			t.Errorf("6.1, channel %d: %v, want %v", c, out, want)
 		}
 	}
 	// 5.1 at full scale on every channel sums to 1 + 2/sqrt(2) a side; the
