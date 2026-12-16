@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/gomcpgo/govideo/codec"
+	"github.com/gomcpgo/govideo/internal/codechdr"
 	"github.com/gomcpgo/govideo/internal/kernels"
 )
 
@@ -108,7 +109,9 @@ func NewVideoDecoder(c VideoConfig) (codec.VideoStreamDecoder, error) {
 // streamParameters returns the parameter sets of a stream as a byte stream,
 // or an error for a stream the decoder would not decode: the H.264 decoder
 // of Windows has the profiles of 8 bits and 4:2:0 only, and fails at the
-// first sample of any other, so those are refused here, by name.
+// first sample of any other, so those are refused here, by name. The HEVC
+// decoder has 4:2:0 in 8 and 10 bits. There the profile does not tell: the
+// range extensions hold streams of those formats too, which decode.
 func streamParameters(c VideoConfig) ([]byte, error) {
 	params, err := parameterSets(c.Codec, c.Record)
 	if err != nil {
@@ -119,6 +122,11 @@ func streamParameters(c VideoConfig) ([]byte, error) {
 		// Predictive and CAVLC 4:4:4 Intra.
 		if name := map[byte]string{110: "High 10", 122: "High 4:2:2", 244: "High 4:4:4 Predictive", 44: "CAVLC 4:4:4 Intra"}[c.Record[1]]; name != "" {
 			return nil, &unsupportedError{"the H.264 decoder of Windows does not decode the " + name + " profile"}
+		}
+	}
+	if c.Codec == "hevc" {
+		if v, err := codechdr.ParseHVCC(c.Record); err == nil && (v.Chroma != "4:2:0" || v.BitDepth > 10) {
+			return nil, &unsupportedError{fmt.Sprintf("the HEVC decoder of Windows decodes 4:2:0 in 8 and 10 bits only, and this stream is %s in %d bits", v.Chroma, v.BitDepth)}
 		}
 	}
 	return params, nil

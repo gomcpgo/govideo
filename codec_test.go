@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"math"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -461,6 +462,62 @@ func TestDecodeOSCodecs(t *testing.T) {
 			transcode(t, in, cut, govideo.Range(1700*time.Millisecond, 2500*time.Millisecond),
 				govideo.ExportOptions{Profile: govideo.ProfileIntermediate})
 			checkCard(t, cut, 51, 24, fx.tol)
+		})
+	}
+}
+
+// TestHEVCFormatsOnWindows holds what Windows does with HEVC in every chroma
+// format and bit depth: its decoder has 4:2:0 in 8 and 10 bits, whatever
+// profile the stream states, and any other format is refused by name. (A
+// Windows with no HEVC decoder refuses them all for the want of it.)
+func TestHEVCFormatsOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("what the decoder of Windows takes")
+	}
+	requireHEVC(t)
+	oracle.Require(t)
+	dir := t.TempDir()
+	for _, fx := range []struct {
+		pix     string
+		profile string // for the encoder to state, if not the one it picks
+		refused string // what the error names; "" if the stream decodes
+	}{
+		// The intra profiles are range extensions, as those of the formats
+		// that are refused are.
+		{"yuv420p", "main-intra", ""},
+		{"yuv420p10le", "main10-intra", ""},
+		{"yuv420p12le", "", "4:2:0 in 12 bits"},
+		{"yuv422p", "", "4:2:2 in 8 bits"},
+		{"yuv422p10le", "", "4:2:2 in 10 bits"},
+		{"yuv444p", "", "4:4:4 in 8 bits"},
+		{"yuv444p10le", "", "4:4:4 in 10 bits"},
+		{"gray", "", "4:0:0 in 8 bits"},
+		{"gray10le", "", "4:0:0 in 10 bits"},
+	} {
+		t.Run(fx.pix, func(t *testing.T) {
+			in := filepath.Join(dir, fx.pix+".mp4")
+			args := []string{"-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=0.2", "-pix_fmt", fx.pix,
+				"-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=none", "-tag:v", "hvc1"}
+			if fx.profile != "" {
+				args = append(args, "-profile:v", fx.profile)
+			}
+			if err := oracle.TryFFmpeg(append(args, in)...); err != nil {
+				oracle.Missing(t, "the oracle cannot make this fixture: %v", err)
+			}
+			_, err := govideo.Frame(context.Background(), in, govideo.FrameOptions{})
+			if fx.refused == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			var cu *govideo.ErrCodecUnavailable
+			if !errors.As(err, &cu) {
+				t.Fatalf("got %v, want an ErrCodecUnavailable", err)
+			}
+			if cu.Codec != "hevc" || cu.Op != govideo.Decode || !strings.Contains(cu.Reason, fx.refused) {
+				t.Errorf("got %v, want one that names %s", err, fx.refused)
+			}
 		})
 	}
 }
