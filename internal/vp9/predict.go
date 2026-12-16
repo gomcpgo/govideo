@@ -1,6 +1,10 @@
 package vp9
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/gomcpgo/govideo/internal/kernels"
+)
 
 // predictIntra predicts a transform block of the frame from the samples
 // above it and to its left (section 8.5.1). Where there are none it reads
@@ -268,51 +272,13 @@ func (d *tileDecoder) predictBlock(dst []byte, ds int, ref *plane, x, y, w, h in
 			copy(dst[i*ds:][:w], ref.pix[o+i*s:])
 		}
 	case fy == 0:
-		filterRows(dst, ds, ref.pix[o-3:], s, w, h, &filters[fx])
+		kernels.EightTap(dst, ds, ref.pix[o-3:], s, 1, w, h, &filters[fx])
 	case fx == 0:
-		filterColumns(dst, ds, ref.pix[o-3*s:], s, w, h, &filters[fy])
+		kernels.EightTap(dst, ds, ref.pix[o-3*s:], s, s, w, h, &filters[fy])
 	default:
 		tmp := d.block.intermediate[:]
-		filterRows(tmp, 64, ref.pix[o-3*s-3:], s, w, h+7, &filters[fx])
-		filterColumns(dst, ds, tmp, 64, w, h, &filters[fy])
-	}
-}
-
-// filterRows writes w by h samples, each the eight samples of src from its
-// place on, in the row, weighted by f.
-func filterRows(dst []byte, ds int, src []byte, ss, w, h int, f *[8]int16) {
-	f0, f1, f2, f3, f4, f5, f6, f7 := int32(f[0]), int32(f[1]), int32(f[2]), int32(f[3]), int32(f[4]), int32(f[5]), int32(f[6]), int32(f[7])
-	for y := 0; y < h; y++ {
-		in := src[y*ss:][:w+7]
-		out := dst[y*ds:][:w]
-		for x := range out {
-			t := in[x : x+8 : x+8]
-			v := (int32(t[0])*f0 + int32(t[1])*f1 + int32(t[2])*f2 + int32(t[3])*f3 +
-				int32(t[4])*f4 + int32(t[5])*f5 + int32(t[6])*f6 + int32(t[7])*f7 + 64) >> 7
-			if uint32(v) > 255 {
-				v = ^v >> 31 & 255
-			}
-			out[x] = byte(v)
-		}
-	}
-}
-
-// filterColumns is filterRows down the columns: each sample is made of the
-// eight of src from its place on, one row apart.
-func filterColumns(dst []byte, ds int, src []byte, ss, w, h int, f *[8]int16) {
-	f0, f1, f2, f3, f4, f5, f6, f7 := int32(f[0]), int32(f[1]), int32(f[2]), int32(f[3]), int32(f[4]), int32(f[5]), int32(f[6]), int32(f[7])
-	for y := 0; y < h; y++ {
-		out := dst[y*ds:][:w]
-		r0, r1, r2, r3 := src[y*ss:][:w], src[(y+1)*ss:][:w], src[(y+2)*ss:][:w], src[(y+3)*ss:][:w]
-		r4, r5, r6, r7 := src[(y+4)*ss:][:w], src[(y+5)*ss:][:w], src[(y+6)*ss:][:w], src[(y+7)*ss:][:w]
-		for x := range out {
-			v := (int32(r0[x])*f0 + int32(r1[x])*f1 + int32(r2[x])*f2 + int32(r3[x])*f3 +
-				int32(r4[x])*f4 + int32(r5[x])*f5 + int32(r6[x])*f6 + int32(r7[x])*f7 + 64) >> 7
-			if uint32(v) > 255 {
-				v = ^v >> 31 & 255
-			}
-			out[x] = byte(v)
-		}
+		kernels.EightTap(tmp, 64, ref.pix[o-3*s-3:], s, 1, w, h+7, &filters[fx])
+		kernels.EightTap(dst, ds, tmp, 64, 64, w, h, &filters[fy])
 	}
 }
 

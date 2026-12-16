@@ -85,6 +85,8 @@ const (
 // from another frame of the same size starts at most 4 samples and its own
 // width outside that frame (section 8.5.2.2) and the filter reads 3 before
 // it and 4 after, so with blocks of 64 a read stays within 71 samples.
+// (kernels.EightTap may read 16 samples for a narrower block, which starts
+// that much nearer.)
 const border = 80
 
 // maxSamples bounds the luma samples of a frame. The format allows 65536 a
