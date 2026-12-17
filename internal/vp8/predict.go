@@ -2,16 +2,16 @@ package vp8
 
 // reconstruct makes the samples of macroblock mb at (col, row) of frame f:
 // the prediction, from the frame itself or from a reference frame, and what
-// d.coeffs adds to it.
-func (d *Decoder) reconstruct(f *Frame, mb *mbInfo, row, col int) {
+// res adds to it.
+func (d *rowDecoder) reconstruct(f *Frame, mb *mbInfo, res *residue, row, col int) {
 	x, y := col*16, row*16
 	luma := &f.planes[0]
 	if mb.coded && mb.yMode != predB && mb.yMode != mvSplit {
 		// The DC coefficients of the luma blocks were coded together.
 		var dc [16]int16
-		walsh(&d.coeffs[24], &dc)
+		walsh(&res.coeffs[24], &dc)
 		for i := range dc {
-			d.coeffs[i][0] = dc[i]
+			res.coeffs[i][0] = dc[i]
 		}
 	}
 
@@ -32,7 +32,7 @@ func (d *Decoder) reconstruct(f *Frame, mb *mbInfo, row, col int) {
 				}
 				predictPart(luma, bx, by, mode, right)
 				if mb.coded {
-					d.residual(luma, bx, by, i)
+					res.add(luma, bx, by, i)
 				}
 			}
 		} else {
@@ -46,20 +46,20 @@ func (d *Decoder) reconstruct(f *Frame, mb *mbInfo, row, col int) {
 	}
 	if mb.ref != refIntra || mb.yMode != predB {
 		for i := 0; i < 16; i++ {
-			d.residual(luma, x+i&3*4, y+i>>2*4, i)
+			res.add(luma, x+i&3*4, y+i>>2*4, i)
 		}
 	}
 	for i := 16; i < 24; i++ {
-		d.residual(&f.planes[1+(i-16)>>2], x/2+i&1*4, y/2+i>>1&1*4, i)
+		res.add(&f.planes[1+(i-16)>>2], x/2+i&1*4, y/2+i>>1&1*4, i)
 	}
 }
 
-// residual adds block i of the coefficients to the 4 by 4 samples at (x, y).
-func (d *Decoder) residual(p *plane, x, y, i int) {
-	c := &d.coeffs[i]
+// add adds block i of the residue to the 4 by 4 samples at (x, y).
+func (res *residue) add(p *plane, x, y, i int) {
+	c := &res.coeffs[i]
 	o := p.origin + y*p.stride + x
 	switch {
-	case d.eob[i] > 1:
+	case res.eob[i] > 1:
 		idctAdd(p.pix[o:], p.stride, c)
 	case c[0] != 0:
 		// Only the DC coefficient: the transform of it is one number.
@@ -302,7 +302,7 @@ func predictPart(p *plane, x, y int, mode uint8, right int) {
 // predictInter predicts the macroblock at (x, y) from its reference frame
 // (RFC 6386 section 18): the luma block whole or in sixteen parts, and each
 // chroma block whole or in four, with vectors made from the luma ones.
-func (d *Decoder) predictInter(f *Frame, mb *mbInfo, x, y int) {
+func (d *rowDecoder) predictInter(f *Frame, mb *mbInfo, x, y int) {
 	ref := d.ref[mb.ref]
 	if mb.yMode != mvSplit {
 		d.motion(&f.planes[0], &ref.planes[0], x, y, 16, mb.mv)
@@ -357,7 +357,7 @@ func eighth(sum int) int16 {
 // The plane holds that for an edge of some width (plane.extend); a block
 // that lies wholly outside is moved to just outside, where it reads the
 // same samples.
-func (d *Decoder) motion(dst, ref *plane, x, y, n int, v motion) {
+func (d *rowDecoder) motion(dst, ref *plane, x, y, n int, v motion) {
 	px, py := x+int(v.x>>3), y+int(v.y>>3)
 	fx, fy := int(v.x&7), int(v.y&7)
 	px = min(max(px, -(n+3)), ref.w+2)

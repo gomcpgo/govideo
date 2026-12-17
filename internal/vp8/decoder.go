@@ -1,6 +1,10 @@
 package vp8
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/gomcpgo/govideo/internal/crew"
+)
 
 // Prediction modes of a macroblock, as the trees of tables.go name them:
 // the four ways of predicting a whole block from its edges, predB for a
@@ -185,12 +189,15 @@ type Decoder struct {
 	ref  [4]*Frame // by refLast, refGolden, refAlt
 	free []*Frame
 
-	mbs    []mbInfo   // with a row above and a column to the left that stay zero
-	above  [][9]uint8 // whether the blocks above had coefficients, by column
-	left   [9]uint8
-	coeffs [25][16]int16
-	eob    [25]int
-	tmp    [21 * 16]byte
+	mbs   []mbInfo   // with a row above and a column to the left that stay zero
+	above [][9]uint8 // whether the blocks above had coefficients, by column
+
+	crew     crew.Crew
+	workers  []rowDecoder
+	residues [][]residue     // of the rows read and not yet made, which take them in turn
+	unmade   chan struct{}   // holds something for each of those rows
+	read     []chan struct{} // by row: something when it has been read
+	steps    []chan struct{} // by row: something for each step done (makeRow)
 }
 
 // NewDecoder returns a decoder at the start of a stream.
@@ -233,6 +240,11 @@ func (d *Decoder) resize(w, h int) error {
 	d.free, d.ref = nil, [4]*Frame{}
 	d.mbs = make([]mbInfo, (mbw+1)*(mbh+1))
 	d.above = make([][9]uint8, mbw)
+	d.residues = nil
+	d.read, d.steps = make([]chan struct{}, mbh), make([]chan struct{}, mbh)
+	for i := range mbh {
+		d.read[i], d.steps[i] = make(chan struct{}, 1), make(chan struct{}, mbw+1)
+	}
 	return nil
 }
 
@@ -291,29 +303,7 @@ func (d *Decoder) Decode(data []byte) (*Frame, error) {
 	for i := range d.above {
 		d.above[i] = [9]uint8{}
 	}
-	stride := d.mbw + 1
-	y := &cur.planes[0]
-	for row := 0; row < d.mbh; row++ {
-		part := &d.parts[row&(d.nparts-1)]
-		d.left = [9]uint8{}
-		for col := 0; col < d.mbw; col++ {
-			i := (row+1)*stride + col + 1
-			mb := &d.mbs[i]
-			d.modes(b, mb, &d.mbs[i-1], &d.mbs[i-stride], &d.mbs[i-stride-1], row, col)
-			d.tokens(part, mb, &d.above[col])
-			d.reconstruct(cur, mb, row, col)
-		}
-		// The four samples past the end of the row's last line are what
-		// the parts of the next row's last block take as above and to
-		// the right of them.
-		o := y.origin + (row*16+15)*y.stride + y.w
-		for k := 0; k < 4; k++ {
-			y.pix[o+k] = y.pix[o-1]
-		}
-	}
-	if d.lf.level != 0 {
-		d.loopFilter(cur)
-	}
+	d.decodeRows(cur)
 	for i := range cur.planes {
 		cur.planes[i].extend()
 	}
