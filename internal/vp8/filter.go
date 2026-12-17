@@ -1,95 +1,94 @@
 package vp8
 
-// loopFilter smooths the edges between the blocks of a decoded frame (RFC
-// 6386 section 15). It runs when the whole frame is made, since prediction
-// within a frame reads the samples as they were before it; the macroblocks
-// are filtered in order, each reading what the ones before it left: its
-// left edge, the edges between its columns of blocks, its top edge, the
-// edges between its rows.
-func (d *Decoder) loopFilter(f *Frame) {
+// loopFilter smooths the edges of the blocks of the macroblock at (col, row)
+// of a frame (RFC 6386 section 15): its left edge, the edges between its
+// columns of blocks, its top edge, the edges between its rows. Prediction
+// within a frame reads the samples as they were before the filter, and each
+// macroblock is filtered from what the ones before it left: see
+// rowDecoder.makeRow for when it runs.
+func (d *Decoder) loopFilter(f *Frame, row, col int) {
+	if d.lf.level == 0 {
+		return
+	}
 	y, u, v := &f.planes[0], &f.planes[1], &f.planes[2]
-	for row := 0; row < d.mbh; row++ {
-		for col := 0; col < d.mbw; col++ {
-			mb := &d.mbs[(row+1)*(d.mbw+1)+col+1]
-			level := d.filterLevel(mb)
-			if level == 0 {
-				continue
-			}
-			// The limit on the steps beside an edge, lower for a sharper
-			// picture, and the step that marks a real edge in the picture,
-			// which is then filtered less.
-			interior := level
-			if d.lf.sharpness > 0 {
-				interior >>= 1
-				if d.lf.sharpness > 4 {
-					interior >>= 1
-				}
-				interior = min(interior, 9-d.lf.sharpness)
-			}
-			interior = max(interior, 1)
-			hev := 0
-			if level >= 15 {
-				hev++
-			}
-			if level >= 40 {
-				hev++
-			}
-			if level >= 20 && !d.key {
-				hev++
-			}
-			// The edges inside a macroblock are left alone when it has no
-			// coefficients and is predicted whole.
-			inner := mb.coded || mb.yMode == predB || mb.yMode == mvSplit
-			mbLimit, subLimit := (level+2)*2+interior, level*2+interior
+	mb := &d.mbs[(row+1)*(d.mbw+1)+col+1]
+	level := d.filterLevel(mb)
+	if level == 0 {
+		return
+	}
+	// The limit on the steps beside an edge, lower for a sharper
+	// picture, and the step that marks a real edge in the picture,
+	// which is then filtered less.
+	interior := level
+	if d.lf.sharpness > 0 {
+		interior >>= 1
+		if d.lf.sharpness > 4 {
+			interior >>= 1
+		}
+		interior = min(interior, 9-d.lf.sharpness)
+	}
+	interior = max(interior, 1)
+	hev := 0
+	if level >= 15 {
+		hev++
+	}
+	if level >= 40 {
+		hev++
+	}
+	if level >= 20 && !d.key {
+		hev++
+	}
+	// The edges inside a macroblock are left alone when it has no
+	// coefficients and is predicted whole.
+	inner := mb.coded || mb.yMode == predB || mb.yMode == mvSplit
+	mbLimit, subLimit := (level+2)*2+interior, level*2+interior
 
-			yo := y.origin + row*16*y.stride + col*16
-			if d.lf.simple {
-				// The simple filter looks at the luma plane only.
-				if col > 0 {
-					simpleEdge(y.pix, yo, 1, y.stride, mbLimit)
-				}
-				if inner {
-					for k := 4; k < 16; k += 4 {
-						simpleEdge(y.pix, yo+k, 1, y.stride, subLimit)
-					}
-				}
-				if row > 0 {
-					simpleEdge(y.pix, yo, y.stride, 1, mbLimit)
-				}
-				if inner {
-					for k := 4; k < 16; k += 4 {
-						simpleEdge(y.pix, yo+k*y.stride, y.stride, 1, subLimit)
-					}
-				}
-				continue
-			}
-			uo := u.origin + row*8*u.stride + col*8
-			vo := v.origin + row*8*v.stride + col*8
-			if col > 0 {
-				mbEdge(y.pix, yo, 1, y.stride, 16, mbLimit, interior, hev)
-				mbEdge(u.pix, uo, 1, u.stride, 8, mbLimit, interior, hev)
-				mbEdge(v.pix, vo, 1, v.stride, 8, mbLimit, interior, hev)
-			}
-			if inner {
-				for k := 4; k < 16; k += 4 {
-					subEdge(y.pix, yo+k, 1, y.stride, 16, subLimit, interior, hev)
-				}
-				subEdge(u.pix, uo+4, 1, u.stride, 8, subLimit, interior, hev)
-				subEdge(v.pix, vo+4, 1, v.stride, 8, subLimit, interior, hev)
-			}
-			if row > 0 {
-				mbEdge(y.pix, yo, y.stride, 1, 16, mbLimit, interior, hev)
-				mbEdge(u.pix, uo, u.stride, 1, 8, mbLimit, interior, hev)
-				mbEdge(v.pix, vo, v.stride, 1, 8, mbLimit, interior, hev)
-			}
-			if inner {
-				for k := 4; k < 16; k += 4 {
-					subEdge(y.pix, yo+k*y.stride, y.stride, 1, 16, subLimit, interior, hev)
-				}
-				subEdge(u.pix, uo+4*u.stride, u.stride, 1, 8, subLimit, interior, hev)
-				subEdge(v.pix, vo+4*v.stride, v.stride, 1, 8, subLimit, interior, hev)
+	yo := y.origin + row*16*y.stride + col*16
+	if d.lf.simple {
+		// The simple filter looks at the luma plane only.
+		if col > 0 {
+			simpleEdge(y.pix, yo, 1, y.stride, mbLimit)
+		}
+		if inner {
+			for k := 4; k < 16; k += 4 {
+				simpleEdge(y.pix, yo+k, 1, y.stride, subLimit)
 			}
 		}
+		if row > 0 {
+			simpleEdge(y.pix, yo, y.stride, 1, mbLimit)
+		}
+		if inner {
+			for k := 4; k < 16; k += 4 {
+				simpleEdge(y.pix, yo+k*y.stride, y.stride, 1, subLimit)
+			}
+		}
+		return
+	}
+	uo := u.origin + row*8*u.stride + col*8
+	vo := v.origin + row*8*v.stride + col*8
+	if col > 0 {
+		mbEdge(y.pix, yo, 1, y.stride, 16, mbLimit, interior, hev)
+		mbEdge(u.pix, uo, 1, u.stride, 8, mbLimit, interior, hev)
+		mbEdge(v.pix, vo, 1, v.stride, 8, mbLimit, interior, hev)
+	}
+	if inner {
+		for k := 4; k < 16; k += 4 {
+			subEdge(y.pix, yo+k, 1, y.stride, 16, subLimit, interior, hev)
+		}
+		subEdge(u.pix, uo+4, 1, u.stride, 8, subLimit, interior, hev)
+		subEdge(v.pix, vo+4, 1, v.stride, 8, subLimit, interior, hev)
+	}
+	if row > 0 {
+		mbEdge(y.pix, yo, y.stride, 1, 16, mbLimit, interior, hev)
+		mbEdge(u.pix, uo, u.stride, 1, 8, mbLimit, interior, hev)
+		mbEdge(v.pix, vo, v.stride, 1, 8, mbLimit, interior, hev)
+	}
+	if inner {
+		for k := 4; k < 16; k += 4 {
+			subEdge(y.pix, yo+k*y.stride, y.stride, 1, 16, subLimit, interior, hev)
+		}
+		subEdge(u.pix, uo+4*u.stride, u.stride, 1, 8, subLimit, interior, hev)
+		subEdge(v.pix, vo+4*v.stride, v.stride, 1, 8, subLimit, interior, hev)
 	}
 }
 

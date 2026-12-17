@@ -20,15 +20,19 @@ var (
 	extraBase = [4]int{11, 19, 35, 67}
 )
 
-// tokens reads the coefficients of macroblock mb into d.coeffs, already
-// multiplied by their quantizers, and the count of those read in each block
-// into d.eob. above holds, for this column, whether the blocks above had
-// coefficients; d.left the same for the blocks to the left. Blocks 0 to 15
-// are luma, 16 to 19 and 20 to 23 the two chroma planes, and 24 the block
-// that holds the DC coefficients of the luma blocks, which a macroblock
+// residue is what a macroblock adds to its prediction. Blocks 0 to 15 are
+// luma, 16 to 19 and 20 to 23 the two chroma planes, and 24 the block that
+// holds the DC coefficients of the luma blocks, which a macroblock
 // predicted in parts does not have.
-func (d *Decoder) tokens(b *boolDecoder, mb *mbInfo, above *[9]uint8) {
-	left := &d.left
+type residue struct {
+	coeffs [25][16]int16 // multiplied by their quantizers
+	eob    [25]uint8     // how many places of each block were read
+}
+
+// tokens reads the coefficients of macroblock mb into res, which is left as
+// it was when mb has none. above holds, for this column, whether the blocks
+// above had coefficients; left the same for the blocks to the left.
+func (d *Decoder) tokens(b *boolDecoder, mb *mbInfo, above, left *[9]uint8, res *residue) {
 	whole := mb.yMode != predB && mb.yMode != mvSplit
 	mb.coded = false
 	if mb.skip {
@@ -40,15 +44,15 @@ func (d *Decoder) tokens(b *boolDecoder, mb *mbInfo, above *[9]uint8) {
 		}
 		return
 	}
-	d.coeffs = [25][16]int16{}
+	res.coeffs = [25][16]int16{}
 	q := &d.dequant[0]
 	if d.seg.enabled {
 		q = &d.dequant[mb.segment]
 	}
 	first, probs := 0, &d.probs.coeff[3]
 	if whole {
-		n := block(b, &d.probs.coeff[1], int(above[8]+left[8]), 0, &q[2], &d.coeffs[24])
-		d.eob[24] = n
+		n := block(b, &d.probs.coeff[1], int(above[8]+left[8]), 0, &q[2], &res.coeffs[24])
+		res.eob[24] = uint8(n)
 		above[8], left[8] = 0, 0
 		if n > 0 {
 			above[8], left[8], mb.coded = 1, 1, true
@@ -57,8 +61,8 @@ func (d *Decoder) tokens(b *boolDecoder, mb *mbInfo, above *[9]uint8) {
 	}
 	for i := 0; i < 16; i++ {
 		a, l := &above[i&3], &left[i>>2]
-		n := block(b, probs, int(*a+*l), first, &q[0], &d.coeffs[i])
-		d.eob[i] = n
+		n := block(b, probs, int(*a+*l), first, &q[0], &res.coeffs[i])
+		res.eob[i] = uint8(n)
 		*a, *l = 0, 0
 		if n > first {
 			*a, *l, mb.coded = 1, 1, true
@@ -67,8 +71,8 @@ func (d *Decoder) tokens(b *boolDecoder, mb *mbInfo, above *[9]uint8) {
 	for i := 16; i < 24; i++ {
 		c := 4 + (i-16)>>2*2
 		a, l := &above[c+i&1], &left[c+i>>1&1]
-		n := block(b, &d.probs.coeff[2], int(*a+*l), 0, &q[1], &d.coeffs[i])
-		d.eob[i] = n
+		n := block(b, &d.probs.coeff[2], int(*a+*l), 0, &q[1], &res.coeffs[i])
+		res.eob[i] = uint8(n)
 		*a, *l = 0, 0
 		if n > 0 {
 			*a, *l, mb.coded = 1, 1, true
