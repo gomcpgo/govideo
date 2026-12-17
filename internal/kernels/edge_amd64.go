@@ -4,7 +4,8 @@ package kernels
 
 import "simd/archsimd"
 
-// The operations of edge_simd.go that each architecture has its own way of.
+// The operations of edge_simd.go and taps_simd.go that each architecture has
+// its own way of.
 // AVX has no shifts of bytes, and archsimd no interleaving of them. The
 // vectors are of 128 bits, as on arm64.
 
