@@ -199,11 +199,14 @@ func (d *tileDecoder) decodeBlock(r, c int, size uint8) {
 	if b.isInter && size >= block8x8 && b.eobTotal == 0 {
 		b.skip = true
 	}
-	info := miInfo{skip: b.skip, txSize: b.txSize, size: size, yMode: b.yMode, segment: b.segment, ref: b.ref}
+	info := miInfo{skip: b.skip, txSize: b.txSize, uvTxSize: b.uvTxSize, level: d.lf.lvl[b.segment][b.ref[0]][0], size: size, yMode: b.yMode, segment: b.segment, ref: b.ref}
 	if b.isInter {
 		info.interp = b.interp
 		info.mv = [2]motion{b.mvs[0][3], b.mvs[1][3]}
 		info.subMvs = b.mvs
+		if b.yMode != zeroMV {
+			info.level = d.lf.lvl[b.segment][b.ref[0]][1]
+		}
 	} else {
 		info.subModes = b.subModes
 	}
