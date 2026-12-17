@@ -4,7 +4,8 @@ package kernels
 
 import "simd/archsimd"
 
-// The operations of edge_simd.go that each architecture has its own way of.
+// The operations of edge_simd.go and taps_simd.go that each architecture has
+// its own way of.
 
 func widenA(v archsimd.Uint8x16) archsimd.Uint16x8 {
 	return v.InterleaveLo(archsimd.Uint8x16{}).ReshapeToUint16s()
