@@ -1,5 +1,7 @@
 package vp8
 
+import "github.com/gomcpgo/govideo/internal/kernels"
+
 // loopFilter smooths the edges of the blocks of the macroblock at (col, row)
 // of a frame (RFC 6386 section 15): its left edge, the edges between its
 // columns of blocks, its top edge, the edges between its rows. Prediction
@@ -41,54 +43,50 @@ func (d *Decoder) loopFilter(f *Frame, row, col int) {
 	// The edges inside a macroblock are left alone when it has no
 	// coefficients and is predicted whole.
 	inner := mb.coded || mb.yMode == predB || mb.yMode == mvSplit
-	mbLimit, subLimit := (level+2)*2+interior, level*2+interior
+	edge := kernels.EdgeLimits{Limit: uint8(interior), Across: uint8((level+2)*2 + interior), Thresh: uint8(hev)}
+	sub := kernels.EdgeLimits{Limit: uint8(interior), Across: uint8(level*2 + interior), Thresh: uint8(hev)}
 
+	// The kernels take sixteen lines at a time: those of the luma plane,
+	// eight and eight, and the eight of each chroma plane together.
 	yo := y.origin + row*16*y.stride + col*16
+	macro, within := kernels.VP8Macro, kernels.VP8Inner
 	if d.lf.simple {
 		// The simple filter looks at the luma plane only.
-		if col > 0 {
-			simpleEdge(y.pix, yo, 1, y.stride, mbLimit)
-		}
-		if inner {
-			for k := 4; k < 16; k += 4 {
-				simpleEdge(y.pix, yo+k, 1, y.stride, subLimit)
-			}
-		}
-		if row > 0 {
-			simpleEdge(y.pix, yo, y.stride, 1, mbLimit)
-		}
-		if inner {
-			for k := 4; k < 16; k += 4 {
-				simpleEdge(y.pix, yo+k*y.stride, y.stride, 1, subLimit)
-			}
-		}
-		return
+		macro, within = kernels.VP8Simple, kernels.VP8Simple
 	}
-	uo := u.origin + row*8*u.stride + col*8
-	vo := v.origin + row*8*v.stride + col*8
 	if col > 0 {
-		mbEdge(y.pix, yo, 1, y.stride, 16, mbLimit, interior, hev)
-		mbEdge(u.pix, uo, 1, u.stride, 8, mbLimit, interior, hev)
-		mbEdge(v.pix, vo, 1, v.stride, 8, mbLimit, interior, hev)
+		kernels.VP8Columns(y.pix, y.pix[8*y.stride:], yo, y.stride, macro, &edge)
 	}
 	if inner {
 		for k := 4; k < 16; k += 4 {
-			subEdge(y.pix, yo+k, 1, y.stride, 16, subLimit, interior, hev)
+			kernels.VP8Columns(y.pix, y.pix[8*y.stride:], yo+k, y.stride, within, &sub)
 		}
-		subEdge(u.pix, uo+4, 1, u.stride, 8, subLimit, interior, hev)
-		subEdge(v.pix, vo+4, 1, v.stride, 8, subLimit, interior, hev)
 	}
 	if row > 0 {
-		mbEdge(y.pix, yo, y.stride, 1, 16, mbLimit, interior, hev)
-		mbEdge(u.pix, uo, u.stride, 1, 8, mbLimit, interior, hev)
-		mbEdge(v.pix, vo, v.stride, 1, 8, mbLimit, interior, hev)
+		kernels.VP8Rows(y.pix, y.pix[8:], yo, y.stride, macro, &edge)
 	}
 	if inner {
 		for k := 4; k < 16; k += 4 {
-			subEdge(y.pix, yo+k*y.stride, y.stride, 1, 16, subLimit, interior, hev)
+			kernels.VP8Rows(y.pix, y.pix[8:], yo+k*y.stride, y.stride, within, &sub)
 		}
-		subEdge(u.pix, uo+4*u.stride, u.stride, 1, 8, subLimit, interior, hev)
-		subEdge(v.pix, vo+4*v.stride, v.stride, 1, 8, subLimit, interior, hev)
+	}
+	if d.lf.simple {
+		return
+	}
+	// The two chroma planes are alike, so a place in one is the same place
+	// in the other.
+	co := u.origin + row*8*u.stride + col*8
+	if col > 0 {
+		kernels.VP8Columns(u.pix, v.pix, co, u.stride, macro, &edge)
+	}
+	if inner {
+		kernels.VP8Columns(u.pix, v.pix, co+4, u.stride, within, &sub)
+	}
+	if row > 0 {
+		kernels.VP8Rows(u.pix, v.pix, co, u.stride, macro, &edge)
+	}
+	if inner {
+		kernels.VP8Rows(u.pix, v.pix, co+4*u.stride, u.stride, within, &sub)
 	}
 }
 
@@ -123,92 +121,4 @@ func (d *Decoder) filterLevel(mb *mbInfo) int {
 		level = min(max(level, 0), 63)
 	}
 	return level
-}
-
-func abs(v int) int {
-	if v < 0 {
-		return -v
-	}
-	return v
-}
-
-func signed8(v int) int { return min(max(v, -128), 127) }
-
-// The filters work on the samples on a line across an edge: o is the first
-// sample after the edge, s the step along the line, so that the samples
-// before the edge are at o-s, o-2s and so on. next is the step to the same
-// place on the following line. The arithmetic is that of RFC 6386 sections
-// 15.2 and 15.3, on the samples as numbers from -128 to 127.
-
-// simpleEdge filters 16 samples of an edge by the samples next to it alone:
-// the two at the edge change when the step there is within the limit.
-func simpleEdge(pix []byte, o, s, next, limit int) {
-	for i := 0; i < 16; i++ {
-		p1, p0, q0, q1 := int(pix[o-2*s]), int(pix[o-s]), int(pix[o]), int(pix[o+s])
-		if abs(p0-q0)*2+abs(p1-q1)>>1 <= limit {
-			a := signed8(signed8(p1-q1) + 3*(q0-p0))
-			pix[o-s] = clamp(p0 + min(a+3, 127)>>3)
-			pix[o] = clamp(q0 - min(a+4, 127)>>3)
-		}
-		o += next
-	}
-}
-
-// subEdge filters an edge between two blocks of one macroblock, n samples
-// long. An edge is filtered when the step at it is within its limit and
-// the steps on each side of it within the interior limit. Where one of
-// those steps is larger than hev, the picture has an edge of its own there,
-// and only the two samples at the edge change; otherwise the two beyond
-// them change too, by half as much.
-func subEdge(pix []byte, o, s, next, n, limit, interior, hev int) {
-	for i := 0; i < n; i++ {
-		p3, p2, p1, p0 := int(pix[o-4*s]), int(pix[o-3*s]), int(pix[o-2*s]), int(pix[o-s])
-		q0, q1, q2, q3 := int(pix[o]), int(pix[o+s]), int(pix[o+2*s]), int(pix[o+3*s])
-		if abs(p0-q0)*2+abs(p1-q1)>>1 <= limit &&
-			abs(p3-p2) <= interior && abs(p2-p1) <= interior && abs(p1-p0) <= interior &&
-			abs(q3-q2) <= interior && abs(q2-q1) <= interior && abs(q1-q0) <= interior {
-			a := 3 * (q0 - p0)
-			outer := abs(p1-p0) > hev || abs(q1-q0) > hev
-			if outer {
-				a += signed8(p1 - q1)
-			}
-			a = signed8(a)
-			f := min(a+4, 127) >> 3
-			pix[o-s] = clamp(p0 + min(a+3, 127)>>3)
-			pix[o] = clamp(q0 - f)
-			if !outer {
-				f = (f + 1) >> 1
-				pix[o-2*s] = clamp(p1 + f)
-				pix[o+s] = clamp(q1 - f)
-			}
-		}
-		o += next
-	}
-}
-
-// mbEdge filters an edge between two macroblocks, n samples long, under the
-// same conditions as subEdge: three samples on each side change, unless the
-// picture has an edge there, when the two at the edge do.
-func mbEdge(pix []byte, o, s, next, n, limit, interior, hev int) {
-	for i := 0; i < n; i++ {
-		p3, p2, p1, p0 := int(pix[o-4*s]), int(pix[o-3*s]), int(pix[o-2*s]), int(pix[o-s])
-		q0, q1, q2, q3 := int(pix[o]), int(pix[o+s]), int(pix[o+2*s]), int(pix[o+3*s])
-		if abs(p0-q0)*2+abs(p1-q1)>>1 <= limit &&
-			abs(p3-p2) <= interior && abs(p2-p1) <= interior && abs(p1-p0) <= interior &&
-			abs(q3-q2) <= interior && abs(q2-q1) <= interior && abs(q1-q0) <= interior {
-			w := signed8(signed8(p1-q1) + 3*(q0-p0))
-			if abs(p1-p0) > hev || abs(q1-q0) > hev {
-				pix[o-s] = clamp(p0 + min(w+3, 127)>>3)
-				pix[o] = clamp(q0 - min(w+4, 127)>>3)
-			} else {
-				a := (27*w + 63) >> 7
-				pix[o-s], pix[o] = clamp(p0+a), clamp(q0-a)
-				a = (18*w + 63) >> 7
-				pix[o-2*s], pix[o+s] = clamp(p1+a), clamp(q1-a)
-				a = (9*w + 63) >> 7
-				pix[o-3*s], pix[o+2*s] = clamp(p2+a), clamp(q2-a)
-			}
-		}
-		o += next
-	}
 }

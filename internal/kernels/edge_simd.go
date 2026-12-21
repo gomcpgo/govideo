@@ -74,17 +74,17 @@ func smoothColumns(pix []byte, o, stride, n, width int, lim *EdgeLimits) {
 			second, rows = 0, 8
 		}
 		if width < 2 {
-			turnIn(&t, 4, pix[o-4:], stride, second)
+			turnIn(&t, 4, pix[o-4:], pix[o-4+second:], stride)
 		} else {
-			turnIn(&t, 0, pix[o-8:], stride, second)
-			turnIn(&t, 8, pix[o:], stride, second)
+			turnIn(&t, 0, pix[o-8:], pix[o-8+second:], stride)
+			turnIn(&t, 8, pix[o:], pix[o+second:], stride)
 		}
 		if smoothRowsVector(t[:], 8*16, 16, 16, width, lim) {
 			if width < 2 {
-				turnOut(pix[o-4:], stride, second, &t, 4)
+				turnOut(pix[o-4:], pix[o-4+second:], stride, &t, 4)
 			} else {
-				turnOut(pix[o-8:], stride, second, &t, 0)
-				turnOut(pix[o:], stride, second, &t, 8)
+				turnOut(pix[o-8:], pix[o-8+second:], stride, &t, 0)
+				turnOut(pix[o:], pix[o+second:], stride, &t, 8)
 			}
 		}
 		o += rows * stride
@@ -215,24 +215,25 @@ func (w *edgeWide) smooth(pix []byte, o, s int, wide archsimd.Uint8x16) {
 	}
 }
 
-// halves loads the eight bytes at i and the eight at j into one vector.
-func halves(p []byte, i, j int) archsimd.Uint8x16 {
-	return edgeLoad(p, i).ReshapeToUint64s().InterleaveLo(edgeLoad(p, j).ReshapeToUint64s()).ReshapeToUint8s()
+// halves loads the eight bytes of a at i and the eight of b at i into one
+// vector. It reads sixteen from each.
+func halves(a, b []byte, i int) archsimd.Uint8x16 {
+	return edgeLoad(a, i).ReshapeToUint64s().InterleaveLo(edgeLoad(b, i).ReshapeToUint64s()).ReshapeToUint8s()
 }
 
 // putHalves is halves the other way.
-func putHalves(p []byte, i, j int, v archsimd.Uint8x16) {
+func putHalves(a, b []byte, i int, v archsimd.Uint8x16) {
 	u := v.ReshapeToUint64s()
-	binary.LittleEndian.PutUint64(p[i:], u.GetElem(0))
-	binary.LittleEndian.PutUint64(p[j:], u.GetElem(1))
+	binary.LittleEndian.PutUint64(a[i:], u.GetElem(0))
+	binary.LittleEndian.PutUint64(b[i:], u.GetElem(1))
 }
 
-// turnIn writes eight columns of src as the rows of t from row at on: eight
-// rows of src, and eight more from second on.
-func turnIn(t *[16 * 16]byte, at int, src []byte, s, second int) {
+// turnIn writes eight columns as the rows of t from row at on: those of
+// eight rows of a, then of eight rows of b.
+func turnIn(t *[16 * 16]byte, at int, a, b []byte, s int) {
 	r0, r1, r2, r3, r4, r5, r6, r7 := turn8(
-		halves(src, 0, second), halves(src, s, second+s), halves(src, 2*s, second+2*s), halves(src, 3*s, second+3*s),
-		halves(src, 4*s, second+4*s), halves(src, 5*s, second+5*s), halves(src, 6*s, second+6*s), halves(src, 7*s, second+7*s))
+		halves(a, b, 0), halves(a, b, s), halves(a, b, 2*s), halves(a, b, 3*s),
+		halves(a, b, 4*s), halves(a, b, 5*s), halves(a, b, 6*s), halves(a, b, 7*s))
 	to := t[at*16:][:8*16]
 	edgeStore(to, 0, r0)
 	edgeStore(to, 1*16, r1)
@@ -245,17 +246,17 @@ func turnIn(t *[16 * 16]byte, at int, src []byte, s, second int) {
 }
 
 // turnOut is turnIn the other way.
-func turnOut(dst []byte, s, second int, t *[16 * 16]byte, at int) {
+func turnOut(a, b []byte, s int, t *[16 * 16]byte, at int) {
 	from := t[at*16:][:8*16]
 	r0, r1, r2, r3, r4, r5, r6, r7 := turn8(
 		edgeLoad(from, 0), edgeLoad(from, 1*16), edgeLoad(from, 2*16), edgeLoad(from, 3*16),
 		edgeLoad(from, 4*16), edgeLoad(from, 5*16), edgeLoad(from, 6*16), edgeLoad(from, 7*16))
-	putHalves(dst, 0, second, r0)
-	putHalves(dst, s, second+s, r1)
-	putHalves(dst, 2*s, second+2*s, r2)
-	putHalves(dst, 3*s, second+3*s, r3)
-	putHalves(dst, 4*s, second+4*s, r4)
-	putHalves(dst, 5*s, second+5*s, r5)
-	putHalves(dst, 6*s, second+6*s, r6)
-	putHalves(dst, 7*s, second+7*s, r7)
+	putHalves(a, b, 0, r0)
+	putHalves(a, b, s, r1)
+	putHalves(a, b, 2*s, r2)
+	putHalves(a, b, 3*s, r3)
+	putHalves(a, b, 4*s, r4)
+	putHalves(a, b, 5*s, r5)
+	putHalves(a, b, 6*s, r6)
+	putHalves(a, b, 7*s, r7)
 }
