@@ -153,6 +153,12 @@ func NewAudioDecoder(c AudioConfig) (codec.AudioDecoder, error) {
 	}
 	d := &atDecoder{rate: int(in.SampleRate), channels: c.Channels, maxFrames: 2 * int(in.FramesPerPacket),
 		order: aacChannelOrder[c.Channels]}
+	// Four channels with one element in front are quad, a pair in front and
+	// a pair behind, which only a program config element can state. They are
+	// coded with no centre first, so they come in order.
+	if _, front := aacLayout(c.Config); c.Channels == 4 && front == 1 {
+		d.order = nil
+	}
 	out := pcmFormat(d.rate, d.channels)
 	if st := audioConverterNew(&in, &out, &d.conv); st != 0 {
 		return nil, osErr("opening the AAC decoder", st)

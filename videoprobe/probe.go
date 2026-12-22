@@ -400,15 +400,20 @@ func hdrKind(transfer int) string {
 // maskLayout names the layout of ch channels whose speakers a WAVE channel
 // mask lists (0 for none). Seven channels come in two orders: 6.1 with the
 // back centre ahead of the side pair, and "6.1(back)" with it after a back
-// pair.
+// pair. Four are a pair in front with a pair behind (quad), with a centre in
+// front and one behind (4.0), or with a centre and the LFE (3.1).
 func maskLayout(mask uint32, ch int) string {
-	if ch == 7 {
-		switch mask {
-		case 0x13f: // FL FR FC LFE BL BR BC
-			return "6.1(back)"
-		case 0x70f: // FL FR FC LFE BC SL SR
-			return "6.1"
-		}
+	switch {
+	case ch == 7 && mask == 0x13f: // FL FR FC LFE BL BR BC
+		return "6.1(back)"
+	case ch == 7 && mask == 0x70f: // FL FR FC LFE BC SL SR
+		return "6.1"
+	case ch == 4 && mask == 0x33: // FL FR BL BR
+		return "quad"
+	case ch == 4 && mask == 0x107: // FL FR FC BC
+		return "4.0"
+	case ch == 4 && mask == 0xf: // FL FR FC LFE
+		return "3.1"
 	}
 	return defaultLayout(ch)
 }

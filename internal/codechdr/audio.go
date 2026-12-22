@@ -177,8 +177,10 @@ func aacChannels(cfg int) (int, string) {
 }
 
 // aacProgramConfig parses a program_config_element far enough to count
-// its channels.
-func aacProgramConfig(r *bits.Reader) int {
+// its channels, and to name the layout of four: a centre and a pair in front
+// with a centre behind (4.0) or with the LFE (3.1), and a pair in front with
+// a pair at the side or behind (quad).
+func aacProgramConfig(r *bits.Reader) (int, string) {
 	r.Skip(4 + 2 + 4) // element_instance_tag, object_type, sampling_frequency_index
 	front, side, back := int(r.U(4)), int(r.U(4)), int(r.U(4))
 	lfe := int(r.U(2))
@@ -194,15 +196,33 @@ func aacProgramConfig(r *bits.Reader) int {
 		r.Skip(3)
 	}
 	ch := lfe
-	for i := 0; i < front+side+back; i++ {
-		if r.Flag() { // is_cpe
-			ch++
+	// The elements as they are listed, a pair as p and a single channel as
+	// s, with a comma after those in front, at the side and behind, then
+	// the count of LFE channels.
+	var elements []byte
+	for _, n := range []int{front, side, back} {
+		for range n {
+			if r.Flag() { // is_cpe
+				ch += 2
+				elements = append(elements, 'p')
+			} else {
+				ch++
+				elements = append(elements, 's')
+			}
+			r.Skip(4)
 		}
-		ch++
-		r.Skip(4)
+		elements = append(elements, ',')
 	}
 	r.Skip(4*lfe + 4*assoc + 5*cc)
-	return ch
+	switch string(append(elements, '0'+byte(lfe))) {
+	case "sp,,s,0":
+		return ch, "4.0"
+	case "sp,,,1":
+		return ch, "3.1"
+	case "p,p,,0", "p,,p,0":
+		return ch, "quad"
+	}
+	return ch, ""
 }
 
 // ParseAudioSpecificConfig parses an MPEG-4 AudioSpecificConfig. Explicit
@@ -231,7 +251,7 @@ func ParseAudioSpecificConfig(b []byte) (*Audio, error) {
 	}
 	a.ObjectType = aot
 	a.FrameSize = 1024
-	pceChannels := 0
+	pceChannels, pceLayout := 0, ""
 	switch aot {
 	case 1, 2, 3, 4, 6, 7, 17, 19, 20, 21, 22, 23:
 		// GASpecificConfig
@@ -243,7 +263,7 @@ func ParseAudioSpecificConfig(b []byte) (*Audio, error) {
 		}
 		ext := r.Flag()
 		if chanCfg == 0 {
-			pceChannels = aacProgramConfig(r)
+			pceChannels, pceLayout = aacProgramConfig(r)
 		}
 		if aot == 6 || aot == 20 {
 			r.Skip(3)
@@ -282,7 +302,7 @@ func ParseAudioSpecificConfig(b []byte) (*Audio, error) {
 	}
 	a.Channels, a.ChannelLayout = aacChannels(chanCfg)
 	if chanCfg == 0 {
-		a.Channels = pceChannels
+		a.Channels, a.ChannelLayout = pceChannels, pceLayout
 	}
 	a.SampleRate = rate
 	a.Profile = aacProfileName(aot)
