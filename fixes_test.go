@@ -140,7 +140,7 @@ func TestSeekOpenGOP(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "card.mov")
 	exportCard(t, src, 90, govideo.ExportOptions{Profile: govideo.ProfileIntermediate})
-	for _, name := range []string{"opengop.mp4", "opengop.mkv"} {
+	for _, name := range []string{"opengop.mp4", "opengop.mkv", "opengop.ts"} {
 		t.Run(name, func(t *testing.T) {
 			in := filepath.Join(dir, name)
 			// Interlaced coding with reference B-frames, as broadcast
@@ -362,10 +362,27 @@ func TestUnsupportedInputErrors(t *testing.T) {
 			t.Errorf("MP2 file as %s: %v, want ErrCodecUnavailable for mp2", name, err)
 		}
 	}
-	ts := filepath.Join(dir, "a.ts")
-	oracle.FFmpeg(t, "-f", "lavfi", "-i", "testsrc2=d=1:s=160x120:r=25", "-c:v", "mpeg2video", "-f", "mpegts", ts)
-	if err := export(func(tl *govideo.Timeline) { tl.AddClip(ts, govideo.ClipOptions{}) }); !errors.As(err, &uf) || uf.Format != "mpegts" {
-		t.Errorf("transport stream: %v, want UnsupportedFormatError for mpegts", err)
+	// Of a transport stream H.264 and AAC are read. Any other codec is
+	// refused by name, one that has a decoder too.
+	for name, args := range map[string][]string{
+		"mpeg2video": {"-f", "lavfi", "-i", "testsrc2=d=1:s=160x120:r=25", "-c:v", "mpeg2video"},
+		"hevc":       {"-f", "lavfi", "-i", "testsrc2=d=1:s=320x240:r=25", "-c:v", "libx265", "-pix_fmt", "yuv420p", "-x265-params", "log-level=none"},
+		"mp3":        {"-f", "lavfi", "-i", "sine=f=440:d=1", "-c:a", "libmp3lame"},
+		"ac3":        {"-f", "lavfi", "-i", "sine=f=440:d=1", "-c:a", "ac3"},
+	} {
+		ts := filepath.Join(dir, name+".ts")
+		if err := oracle.TryFFmpeg(append(args, ts)...); err != nil {
+			oracle.Missing(t, "the oracle cannot make this fixture: %v", err)
+		}
+		cu = nil
+		if err := export(func(tl *govideo.Timeline) { tl.AddClip(ts, govideo.ClipOptions{}) }); !errors.As(err, &cu) || string(cu.Codec) != name || cu.Reason == "" {
+			t.Errorf("transport stream of %s: %v, want ErrCodecUnavailable for it", name, err)
+		}
+	}
+	mxf := filepath.Join(dir, "a.mxf")
+	oracle.FFmpeg(t, "-f", "lavfi", "-i", "testsrc2=d=1:s=720x576:r=25", "-c:v", "mpeg2video", mxf)
+	if err := export(func(tl *govideo.Timeline) { tl.AddClip(mxf, govideo.ClipOptions{}) }); !errors.As(err, &uf) || uf.Format != "mxf" {
+		t.Errorf("MXF: %v, want UnsupportedFormatError for mxf", err)
 	}
 	heic := filepath.Join(dir, "a.heic")
 	if err := os.WriteFile(heic, []byte("\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic\x00\x00\x00\x08free"), 0o644); err != nil {

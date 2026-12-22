@@ -998,7 +998,7 @@ func (e *mfVideoEncoder) samples() (out []codec.EncodedFrame, err error) {
 			fr := codec.EncodedFrame{Index: n}
 			var sps, pps [][]byte
 			err := read(s, func(b []byte) {
-				splitAnnexB(b, func(nal []byte) {
+				codechdr.SplitAnnexB(b, func(nal []byte) {
 					switch nal[0] & 0x1f {
 					case 7:
 						sps = append(sps, append([]byte(nil), nal...))
@@ -1019,7 +1019,7 @@ func (e *mfVideoEncoder) samples() (out []codec.EncodedFrame, err error) {
 				return err
 			}
 			if e.config == nil {
-				if e.config, err = avcRecord(sps, pps); err != nil {
+				if e.config, err = codechdr.AVCRecord(sps, pps); err != nil {
 					return err
 				}
 			}

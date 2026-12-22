@@ -3,6 +3,8 @@ package oscodec
 import (
 	"bytes"
 	"testing"
+
+	"github.com/gomcpgo/govideo/internal/codechdr"
 )
 
 // avcC and hvcC build configuration records around parameter sets.
@@ -101,7 +103,7 @@ func TestAnnexB(t *testing.T) {
 		}
 		// And back.
 		var units [][]byte
-		splitAnnexB(got[1:], func(nal []byte) { units = append(units, nal) })
+		codechdr.SplitAnnexB(got[1:], func(nal []byte) { units = append(units, nal) })
 		if len(units) != 2 || !bytes.Equal(units[0], a) || !bytes.Equal(units[1], b) {
 			t.Errorf("lengths of %d bytes: split into % x", lenSize, units)
 		}
@@ -134,7 +136,7 @@ func TestSplitAnnexB(t *testing.T) {
 		{"empty", nil, nil},
 	} {
 		var got [][]byte
-		splitAnnexB(c.stream, func(nal []byte) { got = append(got, nal) })
+		codechdr.SplitAnnexB(c.stream, func(nal []byte) { got = append(got, nal) })
 		if len(got) != len(c.want) {
 			t.Errorf("%s: % x, want % x", c.name, got, c.want)
 			continue
@@ -149,7 +151,7 @@ func TestSplitAnnexB(t *testing.T) {
 
 func TestAVCRecord(t *testing.T) {
 	sps, pps := []byte{0x67, 100, 0, 31, 0xac}, []byte{0x68, 0xee}
-	rec, err := avcRecord([][]byte{sps}, [][]byte{pps})
+	rec, err := codechdr.AVCRecord([][]byte{sps}, [][]byte{pps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +167,7 @@ func TestAVCRecord(t *testing.T) {
 		t.Error("the record does not state lengths of four bytes")
 	}
 	for _, c := range [][2][][]byte{{nil, {pps}}, {{sps}, nil}, {{{0x67}}, {pps}}, {{sps}, {{}}}} {
-		if _, err := avcRecord(c[0], c[1]); err == nil {
+		if _, err := codechdr.AVCRecord(c[0], c[1]); err == nil {
 			t.Errorf("a record was made from % x and % x", c[0], c[1])
 		}
 	}
@@ -197,7 +199,7 @@ func FuzzNAL(f *testing.F) {
 			}
 		}
 		total := 0
-		splitAnnexB(data, func(nal []byte) {
+		codechdr.SplitAnnexB(data, func(nal []byte) {
 			if len(nal) == 0 || nal[len(nal)-1] == 0 {
 				t.Fatalf("a NAL unit that is empty or ends in zero: % x", nal)
 			}

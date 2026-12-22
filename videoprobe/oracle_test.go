@@ -145,6 +145,16 @@ var fixtures = []fixture{
 	{name: "51.opus", args: cat(lavfi("", asrc), []string{"-c:a", "libopus", "-ac", "6", "-mapping_family", "1"})},
 	{name: "short_frames.ogg", args: cat(lavfi("", asrc), []string{"-c:a", "libopus", "-frame_duration", "2.5", "-application", "lowdelay"})},
 	{name: "layer2.mp2", args: cat(lavfi("", asrc), []string{"-c:a", "mp2", "-b:a", "128k", "-ac", "2"})},
+	// Transport streams: the packets of 192 bytes of M2TS, NTSC times that
+	// are no whole ticks, fields, times that wrap (at 95443.7 s) and streams
+	// that are only named.
+	{name: "h264_aac.ts", args: cat(lavfi(vsrc, asrc), []string{"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-metadata:s:a:0", "language=fra"})},
+	{name: "h264_aac.m2ts", args: cat(lavfi("testsrc2=d=2:s=1280x720:r=60000/1001", asrc), []string{"-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "6"})},
+	{name: "h264_film.ts", args: cat(lavfi("testsrc2=d=2:s=720x576:r=24000/1001", ""), []string{"-vf", "setsar=16/15", "-c:v", "libx264", "-pix_fmt", "yuv420p"})},
+	{name: "h264_interlaced.ts", args: cat(lavfi("testsrc2=d=2:s=720x576:r=25", ""), []string{"-c:v", "libx264", "-pix_fmt", "yuv420p", "-flags", "+ildct+ilme", "-x264opts", "tff=1"})},
+	{name: "h264_wrap.ts", args: cat(lavfi(vsrc, asrc), []string{"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-output_ts_offset", "95441"})},
+	{name: "aac.ts", args: cat(lavfi("", asrc), []string{"-c:a", "aac", "-ac", "2"})},
+	{name: "mp3.ts", args: cat(lavfi("", asrc), []string{"-c:a", "libmp3lame", "-ac", "2"})},
 	{name: "prores.mov", args: cat(lavfi(vsrc, ""), []string{"-c:v", "prores_videotoolbox", "-profile:v", "hq"}), opt: true},
 }
 
@@ -187,6 +197,28 @@ func TestAgainstFFprobe(t *testing.T) {
 						t.Errorf("duration %.4f s; ffmpeg decodes %.4f s", got.Duration.Seconds(), s)
 					}
 				}()
+			}
+			if want.Format.FormatName == "mpegts" {
+				// ffprobe counts to where the last packet of sound starts,
+				// which holds several frames, and puts times that are about
+				// to wrap before zero.
+				const wrap = float64(1<<33) / 90000
+				fix := func(s *string) {
+					if v, ok := oracle.Seconds(*s); ok && v < 0 {
+						*s = strconv.FormatFloat(v+wrap, 'f', 6, 64)
+					}
+				}
+				fix(&want.Format.StartTime)
+				for i := range want.Streams {
+					w := &want.Streams[i]
+					fix(&w.StartTime)
+					if w.CodecName == "aac" {
+						w.Duration = strconv.FormatFloat(float64(len(oracle.Audio(t, path, "0:a:0")))/48000, 'f', 6, 64)
+						if len(want.Streams) == 1 {
+							want.Format.Duration = w.Duration
+						}
+					}
+				}
 			}
 			got, err = videoprobe.ProbeFile(context.Background(), path)
 			if err != nil {

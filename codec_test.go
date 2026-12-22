@@ -413,6 +413,10 @@ func TestDecodeOSCodecs(t *testing.T) {
 		{"h264_bframes.mp4", cat([]string{"-vf", tv709}, x264, []string{"-bf", "3", "-b_strategy", "0", "-g", "45"}, tag709, aac), 14, false},
 		{"h264_baseline.mp4", cat([]string{"-vf", tv709}, x264, []string{"-profile:v", "baseline"}, tag709, aac), 14, false},
 		{"h264_bpyramid_mkv.mkv", cat([]string{"-vf", tv709}, x264, []string{"-bf", "5", "-b-pyramid", "normal", "-refs", "4", "-g", "20"}, tag709, aac), 14, false},
+		{"h264_bframes.ts", cat([]string{"-vf", tv709}, x264, []string{"-bf", "3", "-b_strategy", "0", "-g", "45"}, tag709, aac), 14, false},
+		{"h264_bpyramid.m2ts", cat([]string{"-vf", tv709}, x264, []string{"-bf", "5", "-b-pyramid", "normal", "-refs", "4", "-g", "20"}, tag709, aac), 14, false},
+		// The times wrap at 95443.7 s, a second into the clip.
+		{"h264_wrap.ts", cat([]string{"-vf", tv709}, x264, []string{"-g", "20"}, tag709, aac, []string{"-output_ts_offset", "95441.3"}), 14, false},
 		{"h264_bt601.mp4", cat([]string{"-vf", "scale=in_range=full:in_color_matrix=bt601:out_range=tv:out_color_matrix=bt601"}, x264,
 			[]string{"-colorspace", "smpte170m", "-color_primaries", "smpte170m", "-color_trc", "smpte170m", "-color_range", "tv"}, aac), 14, false},
 		{"h264_fullrange.mp4", cat([]string{"-vf", "scale=in_range=full:in_color_matrix=bt601:out_range=full:out_color_matrix=bt709"},
