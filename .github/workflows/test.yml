@@ -19,9 +19,10 @@ jobs:
   test:
     name: test
     runs-on: ${{ inputs.os }}
-    # A job takes five minutes. One that is still going after twenty is
-    # stuck, and would otherwise hold a runner for six hours.
-    timeout-minutes: 20
+    # A job takes five minutes, and up to twenty on macos-15-intel. One that
+    # is still going after thirty is stuck, and would otherwise hold a runner
+    # for six hours.
+    timeout-minutes: 30
     env:
       GOEXPERIMENT: ${{ inputs.variant != 'default' && 'simd' || '' }}
       GOFLAGS: ${{ inputs.variant == 'purego' && '-tags=purego' || '' }}
@@ -82,5 +83,7 @@ jobs:
       - run: go vet ./...
       # go test, plus a list of the tests that skipped and why, in the log
       # and in the job summary. -count=1: no test is passed from the cache
-      # that setup-go restores.
-      - run: go run ./internal/testreport -count=1 ./...
+      # that setup-go restores. -timeout 20m: on macos-15-intel the root
+      # package takes five to seven minutes as a rule and has passed ten,
+      # go test's own limit.
+      - run: go run ./internal/testreport -count=1 -timeout 20m ./...
