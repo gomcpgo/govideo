@@ -264,9 +264,11 @@ func TestMultichannelAACOrder(t *testing.T) {
 }
 
 // TestSixOneOrder checks the stereo downmix of the layouts that share a count
-// of channels, which a WAVE file's channel mask and a FLAC file's tag tell
-// apart. Seven are 6.1 in both orders files have it in: the back centre ahead
-// of the side pair (6.1), and after a back pair (6.1(back)) (govideo#68).
+// of channels, which a WAVE file's channel mask, a FLAC stream's tag (in a
+// bare file or in Matroska) and a QuickTime file's chan atom tell apart
+// (govideo#83). Seven are 6.1 in both orders files have it in: the back
+// centre ahead of the side pair (6.1), and after a back pair (6.1(back))
+// (govideo#68).
 // Four are quad, 4.0 with a centre in front and one behind, and 3.1 with a
 // centre and the LFE (govideo#72).
 func TestSixOneOrder(t *testing.T) {
@@ -282,7 +284,7 @@ func TestSixOneOrder(t *testing.T) {
 		"4.0":       {"FL", "FR", "FC", "BC"},
 		"3.1":       {"FL", "FR", "FC", "LFE"},
 	} {
-		for ext, enc := range map[string]string{"wav": "pcm_s16le", "flac": "flac"} {
+		for ext, enc := range map[string]string{"wav": "pcm_s16le", "flac": "flac", "mka": "flac", "mov": "pcm_s16le"} {
 			for _, ch := range channels {
 				t.Run(layout+"_"+ch+"."+ext, func(t *testing.T) {
 					in, out := filepath.Join(dir, "in."+ext), filepath.Join(dir, "out.wav")

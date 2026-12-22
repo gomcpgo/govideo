@@ -128,6 +128,14 @@ var fixtures = []fixture{
 	{name: "quad.flac", args: cat(lavfi("", asrc), []string{"-c:a", "flac", "-af", "pan=quad|FL=c0"})},
 	{name: "40.flac", args: cat(lavfi("", asrc), []string{"-c:a", "flac", "-af", "pan=4.0|FL=c0"})},
 	{name: "31.flac", args: cat(lavfi("", asrc), []string{"-c:a", "flac", "-af", "pan=3.1|FL=c0"})},
+	// Matroska keeps a FLAC stream's tags in its codec private data, and
+	// QuickTime states the speakers of PCM in the chan atom.
+	{name: "61back_flac.mka", args: cat(lavfi("", asrc), []string{"-c:a", "flac", "-af", "pan=6.1(back)|FL=c0"})},
+	{name: "40_flac.mka", args: cat(lavfi("", asrc), []string{"-c:a", "flac", "-af", "pan=4.0|FL=c0"})},
+	{name: "31_flac.mka", args: cat(lavfi("", asrc), []string{"-c:a", "flac", "-af", "pan=3.1|FL=c0"})},
+	{name: "61back_pcm.mov", args: cat(lavfi("", asrc), []string{"-c:a", "pcm_s16le", "-af", "pan=6.1(back)|FL=c0"})},
+	{name: "40_pcm.mov", args: cat(lavfi("", asrc), []string{"-c:a", "pcm_s16le", "-af", "pan=4.0|FL=c0"})},
+	{name: "31_pcm.mov", args: cat(lavfi("", asrc), []string{"-c:a", "pcm_s16le", "-af", "pan=3.1|FL=c0"})},
 	{name: "aac_quad.m4a", args: cat(lavfi("", asrc), []string{"-c:a", "aac", "-af", "pan=quad|FL=c0"})},
 	{name: "aac_40.m4a", args: cat(lavfi("", asrc), []string{"-c:a", "aac", "-af", "pan=4.0|FL=c0"})},
 	{name: "aac_31.m4a", args: cat(lavfi("", asrc), []string{"-c:a", "aac", "-af", "pan=3.1|FL=c0"})},

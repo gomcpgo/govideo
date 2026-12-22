@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/gomcpgo/govideo/codec/native"
@@ -612,5 +613,29 @@ func FuzzOpen(f *testing.F) {
 				t.Fatalf("%d bytes of frames from a file of %d", total, len(data))
 			}
 		}
+	})
+}
+
+// TestHeaderTags reads the comment block of a header held in memory, as
+// Matroska stores it, past the blocks before it; a header cut short in that
+// block gives none of its fields.
+func TestHeaderTags(t *testing.T) {
+	info := block(0, make([]byte, streamInfoSize))
+	tags := comments("v", "WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x107")
+	tags[0] |= 0x80
+	head := slices.Concat([]byte("fLaC"), info, block(1, make([]byte, 10)), tags)
+	if got := HeaderTags(head)["waveformatextensible_channel_mask"]; got != "0x107" {
+		t.Errorf("the channel mask: %q, want 0x107", got)
+	}
+	if got := HeaderTags(head[:len(head)-1]); len(got) != 0 {
+		t.Errorf("a header cut short: %v", got)
+	}
+}
+
+// FuzzHeaderTags reads the tags of whatever it is given: nothing may panic.
+func FuzzHeaderTags(f *testing.F) {
+	f.Add(slices.Concat([]byte("fLaC"), block(0, make([]byte, streamInfoSize)), comments("v", "a=b")))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		HeaderTags(data)
 	})
 }
