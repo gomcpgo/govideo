@@ -164,6 +164,33 @@ func Open(ctx context.Context, r io.ReaderAt, size int64) (*File, error) {
 	return f, nil
 }
 
+// HeaderTags returns the fields of the Vorbis comment block of a FLAC header
+// held in memory: the fLaC marker and the metadata blocks after it, which is
+// how Matroska stores a FLAC track's codec private data. A header that is not
+// whole gives the fields of the blocks that are.
+func HeaderTags(b []byte) map[string]string {
+	tags := map[string]string{}
+	if !Sniff(b) {
+		return tags
+	}
+	b = b[4:]
+	for n := 0; n < maxBlocks && len(b) >= 4; n++ {
+		kind, length := b[0]&0x7f, int(b[1])<<16|int(b[2])<<8|int(b[3])
+		if length > len(b)-4 {
+			break
+		}
+		if kind == 4 {
+			ParseComments(b[4:4+length], tags)
+			break
+		}
+		if b[0]&0x80 != 0 {
+			break
+		}
+		b = b[4+length:]
+	}
+	return tags
+}
+
 // ParseComments reads the fields of a Vorbis comment block into tags
 // (RFC 9639 §8.6), their names in lower case, fields of one name joined with
 // a semicolon. Lengths are little-endian here, alone in the format. The

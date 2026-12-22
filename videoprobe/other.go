@@ -188,8 +188,22 @@ func mkvAudio(s *Stream, t *matroska.Track) {
 		s.Codec = pcmName("f", t.BitDepth, true)
 	}
 	applyAudio(s, a)
+	if s.Codec == "flac" {
+		flacTagLayout(ai, flac.HeaderTags(t.CodecPrivate))
+	}
 	if ai.ChannelLayout == "" {
 		ai.ChannelLayout = defaultLayout(ai.Channels)
+	}
+}
+
+// flacTagLayout names the layout of FLAC channels that are in another
+// layout than the format's own, which a tag of the stream's Vorbis comments
+// states. A mask that has no name here leaves the format's own.
+func flacTagLayout(ai *AudioInfo, tags map[string]string) {
+	if mask, err := strconv.ParseUint(tags["waveformatextensible_channel_mask"], 0, 32); err == nil {
+		if l := maskLayout(uint32(mask), ai.Channels); l != "" {
+			ai.ChannelLayout = l
+		}
 	}
 }
 
@@ -247,13 +261,7 @@ func fromFLAC(f *flac.File) *Info {
 	if a, err := codechdr.ParseFLACStreamInfo(f.StreamInfo); err == nil {
 		applyAudio(&s, a)
 	}
-	// Channels in another layout than the format's own are stated in a tag.
-	// A mask that has no name here leaves the format's own.
-	if mask, err := strconv.ParseUint(f.Tags["waveformatextensible_channel_mask"], 0, 32); err == nil {
-		if l := maskLayout(uint32(mask), f.Channels); l != "" {
-			s.Audio.ChannelLayout = l
-		}
-	}
+	flacTagLayout(s.Audio, f.Tags)
 	if f.BlockSize > 0 {
 		s.Frames = (f.Samples + int64(f.BlockSize) - 1) / int64(f.BlockSize)
 	}

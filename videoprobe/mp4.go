@@ -3,6 +3,7 @@ package videoprobe
 import (
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/gomcpgo/govideo/internal/codechdr"
@@ -340,6 +341,13 @@ func mp4Audio(s *Stream, f *isobmff.File, e *isobmff.SampleEntry) {
 	}
 	if s.Codec == "pcm_s8" && e.Format == "twos" {
 		s.Codec = "pcm_s8"
+	}
+	// QuickTime states the layout of PCM channels in the chan atom: version
+	// and flags, a layout tag, and the speakers as the bits of a WAVE channel
+	// mask, when the tag is UseChannelBitmap. A layout tag of a named layout
+	// and descriptions of each channel are not read.
+	if b := e.Boxes["chan"]; strings.HasPrefix(s.Codec, "pcm_") && len(b) >= 12 && be32(b[4:]) == 0x10000 {
+		ai.ChannelLayout = maskLayout(be32(b[8:]), ai.Channels)
 	}
 	if ai.ChannelLayout == "" {
 		ai.ChannelLayout = defaultLayout(ai.Channels)
