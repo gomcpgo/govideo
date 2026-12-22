@@ -1,5 +1,7 @@
 package vp8
 
+import "github.com/gomcpgo/govideo/internal/kernels"
+
 // reconstruct makes the samples of macroblock mb at (col, row) of frame f:
 // the prediction, from the frame itself or from a reference frame, and what
 // res adds to it.
@@ -371,14 +373,31 @@ func (d *rowDecoder) motion(dst, ref *plane, x, y, n int, v motion) {
 			copy(out[i*dst.stride:][:n], src[i*s:])
 		}
 	case fy == 0:
-		filterRows(out, dst.stride, ref.pix[ref.origin+py*s+px-2:], s, n, n, &d.filters[fx])
+		taps(out, dst.stride, ref.pix[ref.origin+py*s+px-2:], s, 1, n, n, &d.filters[fx])
 	case fx == 0:
-		filterColumns(out, dst.stride, ref.pix[ref.origin+(py-2)*s+px:], s, n, n, &d.filters[fy])
+		taps(out, dst.stride, ref.pix[ref.origin+(py-2)*s+px:], s, s, n, n, &d.filters[fy])
 	default:
 		// The rows the second pass reads: two above the block and three
-		// below it.
-		filterRows(d.tmp[:], 16, ref.pix[ref.origin+(py-2)*s+px-2:], s, n, n+5, &d.filters[fx])
-		filterColumns(out, dst.stride, d.tmp[:], 16, n, n, &d.filters[fy])
+		// below it, and two more that it gives no weight.
+		taps(d.tmp[:], 16, ref.pix[ref.origin+(py-2)*s+px-2:], s, 1, n, n+5, &d.filters[fx])
+		taps(out, dst.stride, d.tmp[:], 16, 16, n, n, &d.filters[fy])
+	}
+}
+
+// taps writes w by h samples to dst, each the sum of six samples of src,
+// step apart from its own place on (1 or ss), weighted by the first six of
+// f, over 128, rounded and clipped to a byte. Where it has vector code that
+// is kernels.EightTap, whose last two weights are none; the scalar code
+// reads six samples and not eight, which is faster. Either may read as far
+// as EightTap does.
+func taps(dst []byte, ds int, src []byte, ss, step, w, h int, f *[8]int16) {
+	switch {
+	case kernels.Vector():
+		kernels.EightTap(dst, ds, src, ss, step, w, h, f)
+	case step == 1:
+		filterRows(dst, ds, src, ss, w, h, (*[6]int16)(f[:6]))
+	default:
+		filterColumns(dst, ds, src, ss, w, h, (*[6]int16)(f[:6]))
 	}
 }
 

@@ -52,9 +52,12 @@ const (
 )
 
 // The widths of the edge kept around a reference plane. A block is at most
-// 16 samples wide and the filter reads 2 before it and 3 after, so a block
-// that lies wholly outside, moved to just outside (see predict), stays
-// within 21 samples of the picture, 13 in a chroma plane.
+// 16 samples wide and the filter reads 2 before it and 3 after, 5 after as
+// kernels.EightTap reads it, so a block that lies wholly outside, moved to
+// just outside (see motion), stays within 21 samples of the picture before
+// it and 23 after, 13 and 15 in a chroma plane. A vector version reads 16
+// samples from each place whatever the block's width, and what it reads past
+// the edge of a row is the next row's edge, which it gives no use.
 const (
 	lumaBorder   = 32
 	chromaBorder = 16
@@ -149,11 +152,22 @@ type probabilities struct {
 	uvMode [3]uint8
 }
 
+// The filters between samples as kernels.EightTap takes them: the six
+// weights, from two samples before the place on, then two of none.
+var sixtapTaps, bilinearTaps = eightTaps(&sixtapFilters), eightTaps(&bilinearFilters)
+
+func eightTaps(f *[8][6]int16) (t [8][8]int16) {
+	for i := range f {
+		copy(t[i][:], f[i][:])
+	}
+	return t
+}
+
 // Decoder decodes the frames of one VP8 stream, in order.
 type Decoder struct {
 	width, height int
 	mbw, mbh      int
-	filters       *[8][6]int16
+	filters       *[8][8]int16
 	fullPixel     bool
 
 	key bool
@@ -282,9 +296,9 @@ func (d *Decoder) Decode(data []byte) (*Frame, error) {
 		if err := d.resize(w, h); err != nil {
 			return nil, err
 		}
-		d.filters, d.fullPixel = &sixtapFilters, version == 3
+		d.filters, d.fullPixel = &sixtapTaps, version == 3
 		if version != 0 {
-			d.filters = &bilinearFilters
+			d.filters = &bilinearTaps
 		}
 	} else if d.ref[refLast] == nil {
 		return nil, ErrNoKeyFrame

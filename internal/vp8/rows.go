@@ -6,7 +6,7 @@ import "runtime"
 // needs of its own.
 type rowDecoder struct {
 	*Decoder
-	tmp [21 * 16]byte
+	tmp [23 * 16]byte // the first pass of motion, n+5 rows, and the two more the second reads
 }
 
 // decodeRows decodes the macroblocks of frame f. The stream holds the modes

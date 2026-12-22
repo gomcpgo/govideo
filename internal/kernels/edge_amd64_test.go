@@ -11,3 +11,10 @@ func TestSmoothWithoutAVX2(t *testing.T) {
 	hasAVX2 = false
 	TestSmoothMatchesScalar(t)
 }
+
+// TestVP8EdgeWithoutAVX2 is the same for the loop filter of VP8.
+func TestVP8EdgeWithoutAVX2(t *testing.T) {
+	defer func(v bool) { hasAVX2 = v }(hasAVX2)
+	hasAVX2 = false
+	TestVP8EdgeMatchesScalar(t)
+}
