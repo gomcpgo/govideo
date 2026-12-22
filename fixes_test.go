@@ -191,7 +191,9 @@ func TestEditListPreroll(t *testing.T) {
 // TestMultichannelAACOrder checks that 5.1 AAC, which codes the centre
 // channel first, is downmixed with left on the left, and at the ITU-R
 // BS.775 levels without normalisation (govideo#2): fronts at unity, centre
-// and surrounds at -3 dB.
+// and surrounds at -3 dB. Four channels are two layouts, which the stream's
+// configuration tells apart: 4.0, coded centre first, and quad, which has no
+// centre and is coded pair by pair (govideo#72).
 func TestMultichannelAACOrder(t *testing.T) {
 	oracle.Require(t)
 	requireOS(t)
@@ -210,6 +212,8 @@ func TestMultichannelAACOrder(t *testing.T) {
 		// The oracle writes 6.1 as 6.1(back): the same seven places.
 		{"6.1(back)", "FL", 1, 0}, {"6.1(back)", "FR", 0, 1}, {"6.1(back)", "FC", h, h}, {"6.1(back)", "LFE", 0, 0},
 		{"6.1(back)", "BL", h, 0}, {"6.1(back)", "BR", 0, h}, {"6.1(back)", "BC", h, h},
+		{"4.0", "FL", 1, 0}, {"4.0", "FR", 0, 1}, {"4.0", "FC", h, h}, {"4.0", "BC", h, h},
+		{"quad", "FL", 1, 0}, {"quad", "FR", 0, 1}, {"quad", "BL", h, 0}, {"quad", "BR", 0, h},
 	} {
 		t.Run(c.layout+"_"+c.channel, func(t *testing.T) {
 			in := filepath.Join(dir, c.layout+c.channel+".m4a")
@@ -222,7 +226,7 @@ func TestMultichannelAACOrder(t *testing.T) {
 			tl.AddAudio(in, govideo.AudioOptions{})
 			out := filepath.Join(dir, c.layout+c.channel+".mov")
 			err := tl.Export(context.Background(), out, govideo.ExportOptions{Profile: govideo.ProfileIntermediate})
-			if runtime.GOOS == "windows" && c.layout != "5.1" {
+			if runtime.GOOS == "windows" && (c.layout == "7.1" || c.layout == "6.1(back)") {
 				// The AAC decoder of Windows goes up to six channels: more
 				// are a codec the machine lacks, and are refused as one.
 				var cu *govideo.ErrCodecUnavailable
@@ -259,21 +263,25 @@ func TestMultichannelAACOrder(t *testing.T) {
 	}
 }
 
-// TestSixOneOrder checks the stereo downmix of 6.1 sound in both orders files
-// have it in: the back centre ahead of the side pair (6.1), and after a back
-// pair (6.1(back)), which a WAVE file's channel mask and a FLAC file's tag
-// state (govideo#68).
+// TestSixOneOrder checks the stereo downmix of the layouts that share a count
+// of channels, which a WAVE file's channel mask and a FLAC file's tag tell
+// apart. Seven are 6.1 in both orders files have it in: the back centre ahead
+// of the side pair (6.1), and after a back pair (6.1(back)) (govideo#68).
+// Four are quad, 4.0 with a centre in front and one behind, and 3.1 with a
+// centre and the LFE (govideo#72).
 func TestSixOneOrder(t *testing.T) {
 	oracle.Require(t)
 	dir := t.TempDir()
 	const h = math.Sqrt2 / 2
 	gains := map[string][2]float64{"FL": {1, 0}, "FR": {0, 1}, "FC": {h, h}, "LFE": {0, 0},
 		"BC": {h, h}, "SL": {h, 0}, "SR": {0, h}, "BL": {h, 0}, "BR": {0, h}}
-	for _, layout := range []string{"6.1", "6.1(back)"} {
-		channels := []string{"FL", "FR", "FC", "LFE", "BC", "SL", "SR"}
-		if layout == "6.1(back)" {
-			channels = []string{"FL", "FR", "FC", "LFE", "BL", "BR", "BC"}
-		}
+	for layout, channels := range map[string][]string{
+		"6.1":       {"FL", "FR", "FC", "LFE", "BC", "SL", "SR"},
+		"6.1(back)": {"FL", "FR", "FC", "LFE", "BL", "BR", "BC"},
+		"quad":      {"FL", "FR", "BL", "BR"},
+		"4.0":       {"FL", "FR", "FC", "BC"},
+		"3.1":       {"FL", "FR", "FC", "LFE"},
+	} {
 		for ext, enc := range map[string]string{"wav": "pcm_s16le", "flac": "flac"} {
 			for _, ch := range channels {
 				t.Run(layout+"_"+ch+"."+ext, func(t *testing.T) {

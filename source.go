@@ -587,9 +587,10 @@ type audioStream struct {
 	codec   string // codec and profile, for error messages
 	profile string
 
-	// backCentreLast says that the seven channels of the decoder's samples
-	// are in the order of 6.1(back), and not in that of 6.1.
-	backCentreLast bool
+	// layout names the layout of the decoder's samples where it is not the
+	// one process.ToStereo takes their count for: "6.1(back)", "4.0" or
+	// "3.1" (stereo, below).
+	layout string
 
 	// After a seek: the presentation time of the stream's first packet,
 	// which reading did not start at, and how many sample frames, at the
@@ -696,10 +697,15 @@ func openAudio(ctx context.Context, m *media, s *videoprobe.Stream, trim time.Du
 		return nil, err
 	}
 	a := &audioStream{rd: rd, dec: dec, skip: durToFrames(trim), codec: s.Codec, profile: s.Profile}
-	// PCM and FLAC come out in the file's order; the AAC decoder has put its
-	// channels in that of 6.1.
-	if s.Codec == "flac" || strings.HasPrefix(s.Codec, "pcm_") {
-		a.backCentreLast = s.Audio.ChannelLayout == "6.1(back)"
+	switch l := s.Audio.ChannelLayout; l {
+	case "4.0", "3.1":
+		a.layout = l
+	case "6.1(back)":
+		// PCM and FLAC come out in the file's order; the AAC decoder has
+		// put its channels in that of 6.1.
+		if s.Codec == "flac" || strings.HasPrefix(s.Codec, "pcm_") {
+			a.layout = l
+		}
 	}
 	if s.Codec == "opus" {
 		if h, err := codechdr.ParseOpusHeader(m.config(s, "dOps")); err == nil {
@@ -828,6 +834,31 @@ func (a *audioStream) lead(n int64) {
 	}
 }
 
+// stereo mixes a decoded frame down to stereo. process.ToStereo knows a
+// layout by its count of channels, so samples in another layout of that
+// count are first changed, in place, into ones it mixes down as theirs
+// should be: seven take the order of 6.1, and four become the quad sound
+// that mixes down the same, their third channel to the left and their fourth
+// to the right at -3 dB.
+func (a *audioStream) stereo(fr *codec.AudioFrame) []float32 {
+	switch s := fr.Samples; {
+	case a.layout == "6.1(back)" && fr.Channels == 7: // L R C LFE Ls Rs Cs
+		for ; len(s) >= 7; s = s[7:] {
+			s[4], s[5], s[6] = s[6], s[4], s[5]
+		}
+	case a.layout == "4.0" && fr.Channels == 4: // L R C Cs: both centres to both sides
+		for ; len(s) >= 4; s = s[4:] {
+			c := s[2] + s[3]
+			s[2], s[3] = c, c
+		}
+	case a.layout == "3.1" && fr.Channels == 4: // L R C LFE: the centre to both sides, no LFE
+		for ; len(s) >= 4; s = s[4:] {
+			s[3] = s[2]
+		}
+	}
+	return process.ToStereo(fr.Samples, fr.Channels)
+}
+
 // read fills dst (interleaved stereo) and returns the number of frames
 // delivered; fewer than requested means the stream has ended.
 func (a *audioStream) read(dst []float32) (int, error) {
@@ -845,7 +876,7 @@ func (a *audioStream) read(dst []float32) (int, error) {
 					if err != nil {
 						return 0, err
 					}
-					out = a.rs.Process(process.ToStereo(fr.Samples, fr.Channels))
+					out = a.rs.Process(a.stereo(fr))
 				}
 				out = append(out, a.rs.Flush()...)
 			}
@@ -912,12 +943,7 @@ func (a *audioStream) read(dst []float32) (int, error) {
 				// which output frame it will start with.
 				a.lead(a.rs.StartAt(max(a.passed-a.preSkip, 0)))
 			}
-			if a.backCentreLast {
-				for s := fr.Samples; len(s) >= 7; s = s[7:] {
-					s[4], s[5], s[6] = s[6], s[4], s[5]
-				}
-			}
-			out = a.rs.Process(process.ToStereo(fr.Samples, fr.Channels))
+			out = a.rs.Process(a.stereo(fr))
 		}
 		if a.skip > 0 {
 			drop := min(a.skip, int64(len(out)/2))

@@ -29,6 +29,9 @@ const (
 	seedESDSHEv2       = "0000000003808080270001000480808019401500000000007d0000007a2e0580808007138856e5a54880068080800102"
 	seedASCLC          = "119056e500"
 	seedASCLC51        = "11b056e500"
+	seedASCLCQuad      = "118004c404002110"   // a program config element: a pair in front, a pair behind
+	seedASCLC40        = "118004c80400010080" // the same way: a centre and a pair in front, a centre behind
+	seedASCLC31        = "118004c801000100"   // a centre and a pair in front, the LFE
 	seedASCHE          = "139056e5a0"
 	seedASCHEv2        = "138856e5a54880"
 	seedASCHEExplicit  = "2b920800" // AOT 5 hierarchical: 22.05 kHz core, 44.1 kHz SBR, stereo
@@ -107,6 +110,9 @@ func TestSeedsAudio(t *testing.T) {
 	}{
 		{"asc lc", ParseAudioSpecificConfig, seedASCLC, Audio{Codec: "aac", Profile: "LC", ObjectType: 2, SampleRate: 48000, Channels: 2, ChannelLayout: "stereo", FrameSize: 1024}},
 		{"asc lc 5.1", ParseAudioSpecificConfig, seedASCLC51, Audio{Codec: "aac", Profile: "LC", ObjectType: 2, SampleRate: 48000, Channels: 6, ChannelLayout: "5.1", FrameSize: 1024}},
+		{"asc lc quad", ParseAudioSpecificConfig, seedASCLCQuad, Audio{Codec: "aac", Profile: "LC", ObjectType: 2, SampleRate: 48000, Channels: 4, ChannelLayout: "quad", FrameSize: 1024}},
+		{"asc lc 4.0", ParseAudioSpecificConfig, seedASCLC40, Audio{Codec: "aac", Profile: "LC", ObjectType: 2, SampleRate: 48000, Channels: 4, ChannelLayout: "4.0", FrameSize: 1024}},
+		{"asc lc 3.1", ParseAudioSpecificConfig, seedASCLC31, Audio{Codec: "aac", Profile: "LC", ObjectType: 2, SampleRate: 48000, Channels: 4, ChannelLayout: "3.1", FrameSize: 1024}},
 		{"asc he", ParseAudioSpecificConfig, seedASCHE, Audio{Codec: "aac", Profile: "HE-AAC", ObjectType: 2, SampleRate: 44100, Channels: 2, ChannelLayout: "stereo", FrameSize: 2048}},
 		{"asc hev2", ParseAudioSpecificConfig, seedASCHEv2, Audio{Codec: "aac", Profile: "HE-AACv2", ObjectType: 2, SampleRate: 44100, Channels: 2, ChannelLayout: "stereo", FrameSize: 2048}},
 		{"asc he hierarchical", ParseAudioSpecificConfig, seedASCHEExplicit, Audio{Codec: "aac", Profile: "HE-AAC", ObjectType: 2, SampleRate: 44100, Channels: 2, ChannelLayout: "stereo", FrameSize: 2048}},
@@ -226,7 +232,7 @@ var parsers = []parser{
 	{"VP9Frame", vid(ParseVP9Frame), []string{seedVP9Frame0, seedVP9Frame2}},
 	{"VP8Frame", vid(ParseVP8Frame), []string{seedVP8Frame}},
 	{"ESDS", func(b []byte) error { _, _, _, _, err := ParseESDS(b); return err }, []string{seedESDSLC, seedESDSHEv2}},
-	{"AudioSpecificConfig", aud(ParseAudioSpecificConfig), []string{seedASCLC, seedASCLC51, seedASCHE, seedASCHEv2, seedASCHEExplicit}},
+	{"AudioSpecificConfig", aud(ParseAudioSpecificConfig), []string{seedASCLC, seedASCLC51, seedASCLCQuad, seedASCLC40, seedASCLC31, seedASCHE, seedASCHEv2, seedASCHEExplicit}},
 	{"OpusHead", aud(ParseOpusHead), []string{seedOpusHead, seedOpusHead51}},
 	{"DOps", aud(ParseDOps), []string{seedDOps, seedDOps51}},
 	{"OpusHeader", func(b []byte) error { _, err := ParseOpusHeader(b); return err }, []string{seedOpusHead, seedOpusHead51, seedDOps, seedDOps51}},

@@ -247,9 +247,12 @@ func fromFLAC(f *flac.File) *Info {
 	if a, err := codechdr.ParseFLACStreamInfo(f.StreamInfo); err == nil {
 		applyAudio(&s, a)
 	}
-	// Channels in another order than the format's own are stated in a tag.
-	if mask, err := strconv.ParseUint(f.Tags["waveformatextensible_channel_mask"], 0, 32); err == nil && f.Channels == 7 {
-		s.Audio.ChannelLayout = maskLayout(uint32(mask), f.Channels)
+	// Channels in another layout than the format's own are stated in a tag.
+	// A mask that has no name here leaves the format's own.
+	if mask, err := strconv.ParseUint(f.Tags["waveformatextensible_channel_mask"], 0, 32); err == nil {
+		if l := maskLayout(uint32(mask), f.Channels); l != "" {
+			s.Audio.ChannelLayout = l
+		}
 	}
 	if f.BlockSize > 0 {
 		s.Frames = (f.Samples + int64(f.BlockSize) - 1) / int64(f.BlockSize)
