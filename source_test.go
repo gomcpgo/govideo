@@ -27,7 +27,7 @@ func TestSeekSync(t *testing.T) {
 		"-c:v", "libx264", "-preset", "veryfast", "-g", "15", "-bf", "3", "-pix_fmt", "yuv420p"}
 	const cut = 1700 * time.Millisecond
 	got := map[string]time.Duration{}
-	for _, name := range []string{"gop.mp4", "gop.mkv", "gop.webm"} {
+	for _, name := range []string{"gop.mp4", "gop.mkv", "gop.webm", "gop.ts", "gop.m2ts"} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(dir, name)
 			args := append(append([]string(nil), enc...), path)
@@ -175,6 +175,8 @@ func TestAudioSeek(t *testing.T) {
 	}{
 		{name: "lc.m4a", args: append(tone, aac...), os: true},
 		{name: "lc.mkv", args: append(tone, aac...), os: true},
+		{name: "lc.ts", args: append(tone, aac...), os: true},
+		{name: "lc48.m2ts", args: append(append(picture, tone...), append(aac, "-ar", "48000", "-c:v", "libx264", "-pix_fmt", "yuv420p")...), os: true},
 		{name: "lc48.mp4", args: append(append(picture, tone...), append(aac, "-ar", "48000", "-c:v", "mjpeg")...), os: true},
 		{name: "lc22.m4a", args: append(tone, append(aac, "-ar", "22050", "-b:a", "64k")...), os: true},
 		{name: "he.m4a", args: append(tone, "-c:a", "aac_at", "-profile:a", "4", "-b:a", "64k"), os: true},

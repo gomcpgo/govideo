@@ -12,6 +12,7 @@ import (
 	"github.com/gomcpgo/govideo/internal/container/flac"
 	"github.com/gomcpgo/govideo/internal/container/matroska"
 	"github.com/gomcpgo/govideo/internal/container/mp3"
+	"github.com/gomcpgo/govideo/internal/container/mpegts"
 	"github.com/gomcpgo/govideo/internal/container/ogg"
 	"github.com/gomcpgo/govideo/internal/container/wav"
 )
@@ -291,6 +292,58 @@ func fromOgg(f *ogg.File) *Info {
 	info := &Info{Format: "ogg", Duration: s.Duration, Tags: map[string]string{}, Streams: []Stream{s}}
 	for k, v := range f.Tags {
 		info.Tags[k] = v
+	}
+	return info
+}
+
+// fromMPEGTS describes a program of a transport stream. Its times are those
+// the file states, which start anywhere, as ffprobe gives them. A stream of a
+// codec that is only recognised has its name and its times.
+func fromMPEGTS(f *mpegts.File) *Info {
+	info := &Info{Format: "mpegts", StartTime: ticks(f.Start, mpegts.Rate), Duration: ticks(f.End-f.Start, mpegts.Rate), Tags: map[string]string{}}
+	for _, t := range f.Streams {
+		s := Stream{
+			ID: int64(t.PID), Kind: Data, Codec: t.Codec, CodecTag: fmt.Sprintf("0x%02x", t.Type),
+			TimeBase: Rational{1, mpegts.Rate}, Language: t.Language, Frames: t.Frames,
+			StartTime: ticks(t.Start, mpegts.Rate), Duration: ticks(t.End-t.Start, mpegts.Rate),
+		}
+		if d := s.Duration.Seconds(); d > 0 {
+			s.BitRate = int64(float64(t.Bytes) * 8 / d)
+		}
+		switch t.Kind {
+		case mpegts.Video:
+			s.Kind, s.Video = Video, &VideoInfo{VFR: t.Varies}
+			var hv *codechdr.Video
+			if t.Codec == "h264" {
+				hv, _ = codechdr.ParseAVCC(t.Config)
+			}
+			applyVideo(&s, hv)
+			if hv != nil {
+				s.Video.setAspect(int64(hv.SARNum), int64(hv.SARDen))
+			}
+			if t.Period > 0 {
+				s.Video.FrameRate = approxRate(mpegts.Rate / t.Period)
+				s.Video.AvgFrameRate = approxRate(mpegts.Rate / t.Average)
+			}
+			c := colourOf(hv)
+			c.apply(s.Video)
+		case mpegts.Audio:
+			s.Kind, s.Audio = Audio, &AudioInfo{}
+			var a *codechdr.Audio
+			switch t.Codec {
+			case "aac":
+				a, _ = codechdr.ParseAudioSpecificConfig(t.Config)
+			case "mp2":
+				// One stream type stands for all three layers.
+				if a, _ = codechdr.ParseMPEGAudioHeader(t.Head); a != nil {
+					s.Codec = a.Codec
+				}
+			}
+			applyAudio(&s, a)
+		case mpegts.Subtitle:
+			s.Kind = Subtitle
+		}
+		info.Streams = append(info.Streams, s)
 	}
 	return info
 }

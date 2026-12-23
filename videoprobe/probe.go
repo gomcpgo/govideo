@@ -20,6 +20,7 @@ import (
 	"github.com/gomcpgo/govideo/internal/container/isobmff"
 	"github.com/gomcpgo/govideo/internal/container/matroska"
 	"github.com/gomcpgo/govideo/internal/container/mp3"
+	"github.com/gomcpgo/govideo/internal/container/mpegts"
 	"github.com/gomcpgo/govideo/internal/container/ogg"
 	"github.com/gomcpgo/govideo/internal/container/wav"
 )
@@ -31,14 +32,14 @@ var ErrUnknownFormat = errors.New("videoprobe: unrecognised container format")
 // not one this package reads. errors.Is(err, ErrUnknownFormat) is true for
 // it, so callers that only ask "can this be probed" need no change.
 type UnsupportedFormatError struct {
-	// Format is a short name: "ogg", "ac3", "adts", "mpegts", "mxf", "heif",
-	// "asf" or "flv".
+	// Format is a short name: "ogg", "ac3", "adts", "mxf", "heif", "asf"
+	// or "flv".
 	Format string
 }
 
 var unsupportedNames = map[string]string{
 	"ogg": "Ogg", "ac3": "raw AC-3", "adts": "raw AAC (ADTS)",
-	"mpegts": "MPEG transport stream", "mxf": "MXF", "heif": "HEIF/HEIC/AVIF image", "asf": "ASF/WMV", "flv": "FLV",
+	"mxf": "MXF", "heif": "HEIF/HEIC/AVIF image", "asf": "ASF/WMV", "flv": "FLV",
 }
 
 func (e *UnsupportedFormatError) Error() string {
@@ -49,17 +50,9 @@ func (e *UnsupportedFormatError) Error() string {
 func (e *UnsupportedFormatError) Is(target error) bool { return target == ErrUnknownFormat }
 
 // sniffUnsupported names well-known formats that are not read, from the
-// first bytes of the file (and, for transport streams, the sync bytes of
-// the following packets).
-func sniffUnsupported(head []byte, r io.ReaderAt) string {
+// first bytes of the file.
+func sniffUnsupported(head []byte) string {
 	has := func(off int, s string) bool { return len(head) >= off+len(s) && string(head[off:off+len(s)]) == s }
-	at := func(off int64) byte {
-		var b [1]byte
-		if _, err := r.ReadAt(b[:], off); err != nil {
-			return 0
-		}
-		return b[0]
-	}
 	switch {
 	case has(4, "ftyp") && len(head) >= 12:
 		switch string(head[8:12]) {
@@ -76,10 +69,6 @@ func sniffUnsupported(head []byte, r io.ReaderAt) string {
 		return "mxf"
 	case len(head) >= 2 && head[0] == 0x0b && head[1] == 0x77:
 		return "ac3"
-	case len(head) >= 1 && head[0] == 0x47 && at(188) == 0x47 && at(376) == 0x47:
-		return "mpegts"
-	case len(head) >= 5 && head[4] == 0x47 && at(196) == 0x47 && at(388) == 0x47:
-		return "mpegts" // 192-byte packets (M2TS, AVCHD)
 	case len(head) >= 2 && head[0] == 0xff && head[1]&0xf6 == 0xf0:
 		return "adts"
 	}
@@ -118,7 +107,7 @@ func (k Kind) String() string {
 
 // Info describes a media file.
 type Info struct {
-	Format     string // "mp4", "mov", "matroska", "webm", "wav", "avi", "mp3", "flac"
+	Format     string // "mp4", "mov", "matroska", "webm", "wav", "avi", "mp3", "flac", "ogg", "mpegts"
 	Duration   time.Duration
 	StartTime  time.Duration
 	BitRate    int64 // bits per second, overall
@@ -132,7 +121,7 @@ type Info struct {
 // Stream describes one track.
 type Stream struct {
 	Index     int
-	ID        int64  // container track ID (MP4), track number (Matroska) or stream number (AVI)
+	ID        int64  // container track ID (MP4), track number (Matroska), stream number (AVI) or PID (MPEG-TS)
 	Kind      Kind   // Video, Audio, Subtitle, Data
 	Codec     string // "h264", "hevc", "av1", "vp9", "aac", "opus", ...; "" if unknown
 	CodecTag  string // "avc1", "hvc1", "mp4a", "V_VP9", ...
@@ -212,7 +201,7 @@ func Probe(ctx context.Context, r io.ReaderAt, size int64) (*Info, error) {
 	}
 	head = head[:n]
 	var info *Info
-	if f := sniffUnsupported(head, r); f == "heif" {
+	if f := sniffUnsupported(head); f == "heif" {
 		return nil, &UnsupportedFormatError{Format: f} // would otherwise be taken for an MP4
 	}
 	switch {
@@ -259,6 +248,12 @@ func Probe(ctx context.Context, r io.ReaderAt, size int64) (*Info, error) {
 			return nil, err
 		}
 		info = fromFLAC(f)
+	case mpegts.Sniff(head, r):
+		f, err := mpegts.Open(ctx, r, size)
+		if err != nil {
+			return nil, err
+		}
+		info = fromMPEGTS(f)
 	case mp3.Sniff(head):
 		// Last: an ID3 tag or twelve set bits say little, and Open looks
 		// for the frames themselves.
@@ -271,7 +266,7 @@ func Probe(ctx context.Context, r io.ReaderAt, size int64) (*Info, error) {
 		}
 		info = fromMP3(f)
 	default:
-		if f := sniffUnsupported(head, r); f != "" {
+		if f := sniffUnsupported(head); f != "" {
 			return nil, &UnsupportedFormatError{Format: f}
 		}
 		return nil, ErrUnknownFormat
@@ -312,7 +307,7 @@ func notMP3(r io.ReaderAt, size int64) error {
 		rest := io.NewSectionReader(r, off, size-off)
 		head := make([]byte, 64)
 		n, _ := rest.ReadAt(head, 0)
-		if f := sniffUnsupported(head[:n], rest); f != "" {
+		if f := sniffUnsupported(head[:n]); f != "" {
 			return &UnsupportedFormatError{Format: f}
 		}
 	}

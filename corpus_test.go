@@ -351,6 +351,9 @@ func corpusVideo(t *testing.T, dir string) {
 				case videoprobe.Video:
 					if origin == 0 {
 						origin = max(st.StartTime, 0)
+						if info.Format == "mpegts" {
+							origin -= info.StartTime // its times start anywhere; the oracle's from 0
+						}
 					}
 				case videoprobe.Audio:
 					sounds = true

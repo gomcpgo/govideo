@@ -115,6 +115,9 @@ func TestDeinterlaceH264(t *testing.T) {
 	t.Run("matroska", func(t *testing.T) {
 		checkFields(t, exportClip(t, fixture("tff.mkv", "tff"), 50, govideo.ClipOptions{}), inOrder, cardFields)
 	})
+	t.Run("transport stream", func(t *testing.T) {
+		checkFields(t, exportClip(t, fixture("tff.ts", "tff"), 50, govideo.ClipOptions{}), inOrder, cardFields)
+	})
 	t.Run("at the frame rate", func(t *testing.T) {
 		// One field of every frame, always the first: no comb, no judder.
 		frames := exportClip(t, tff, 25, govideo.ClipOptions{})

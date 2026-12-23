@@ -29,6 +29,7 @@ import (
 	"github.com/gomcpgo/govideo/internal/container/isobmff"
 	"github.com/gomcpgo/govideo/internal/container/matroska"
 	"github.com/gomcpgo/govideo/internal/container/mp3"
+	"github.com/gomcpgo/govideo/internal/container/mpegts"
 	"github.com/gomcpgo/govideo/internal/container/ogg"
 	"github.com/gomcpgo/govideo/internal/container/wav"
 	"github.com/gomcpgo/govideo/process"
@@ -60,6 +61,7 @@ type media struct {
 	mp3  *mp3.File
 	flac *flac.File
 	ogg  *ogg.File
+	ts   *mpegts.File
 }
 
 func openMedia(ctx context.Context, path string) (*media, error) {
@@ -109,6 +111,14 @@ func openMedia(ctx context.Context, path string) (*media, error) {
 		}
 	case "ogg":
 		m.ogg, err = ogg.Open(ctx, f, st.Size())
+	case "mpegts":
+		m.ts, err = mpegts.Open(ctx, f, st.Size())
+		// The times of a transport stream start anywhere. Here they count
+		// from the file's start, as the reader's do.
+		for i := range m.info.Streams {
+			m.info.Streams[i].StartTime -= m.info.StartTime
+		}
+		m.info.StartTime = 0
 	default:
 		err = fmt.Errorf("unsupported container %q", m.info.Format)
 	}
@@ -190,6 +200,12 @@ func (m *media) reader(ctx context.Context, s *videoprobe.Stream) (packetReader,
 		return &flacReader{f: m.flac, rd: m.flac.NewReader(m.f)}, nil
 	case m.ogg != nil:
 		return &oggReader{f: m.ogg, rd: m.ogg.NewReader(m.f)}, nil
+	case m.ts != nil:
+		t := m.tsStream(s)
+		if err := tsReadable(s.Codec, t); err != nil {
+			return nil, fmt.Errorf("%s: %w", m.path, err)
+		}
+		return &tsReader{rd: m.ts.NewReader(ctx, t)}, nil
 	case m.avi != nil:
 		for _, t := range m.avi.Streams {
 			if int64(t.Index) == s.ID {
@@ -200,15 +216,40 @@ func (m *media) reader(ctx context.Context, s *videoprobe.Stream) (packetReader,
 	return nil, fmt.Errorf("govideo: %s: stream %d not found", m.path, s.Index)
 }
 
+// tsStream returns the transport stream's own description of s.
+func (m *media) tsStream(s *videoprobe.Stream) *mpegts.Stream {
+	for _, t := range m.ts.Streams {
+		if int64(t.PID) == s.ID {
+			return t
+		}
+	}
+	return nil
+}
+
+// tsReadable returns an error that names the codec if a stream of a transport
+// stream is not one that is read, whether or not the codec has a decoder.
+func tsReadable(codec string, t *mpegts.Stream) error {
+	switch {
+	case codec != "h264" && codec != "aac":
+		return &ErrCodecUnavailable{Codec: canonical(CodecID(codec)), Op: Decode, Reason: "only H.264 and AAC are read from an MPEG transport stream"}
+	case t.Err != nil:
+		return &ErrCodecUnavailable{Codec: CodecID(codec), Op: Decode, Reason: "the transport stream cannot be read: " + t.Err.Error()}
+	}
+	return nil
+}
+
 // config returns the codec configuration of stream s: the named child box of
 // its MP4 sample entry, the Matroska CodecPrivate, the STREAMINFO block of a
-// FLAC file, or the identification header of an Ogg file's Opus stream.
+// FLAC file, the identification header of an Ogg file's Opus stream, or what
+// the headers in a transport stream say.
 func (m *media) config(s *videoprobe.Stream, box string) []byte {
 	switch {
 	case m.flac != nil:
 		return m.flac.StreamInfo
 	case m.ogg != nil:
 		return m.ogg.Head
+	case m.ts != nil:
+		return m.tsStream(s).Config
 	case m.iso != nil:
 		for _, t := range m.iso.Tracks {
 			if int64(t.ID) == s.ID && len(t.Entries) > 0 {
@@ -563,6 +604,18 @@ func (r *oggReader) next() (packet, error) {
 // in the file, not the pages before.
 func (r *oggReader) seekAudio(n int64) (passed int64) { return r.rd.Skip(n) }
 
+// tsReader reads the packets of a stream of an MPEG transport stream.
+type tsReader struct{ rd *mpegts.Reader }
+
+func (r *tsReader) next() (packet, error) {
+	p, err := r.rd.Next()
+	return packet{pts: p.Time, data: p.Data, sync: p.Sync}, err
+}
+
+func (r *tsReader) seekSync(t time.Duration) { r.rd.SeekTime(t) }
+
+func (r *tsReader) seekAudio(n int64) (passed int64) { return r.rd.SeekFrame(n) }
+
 // --- audio -------------------------------------------------------------------
 
 // audioStream delivers a source audio stream as 48 kHz stereo float32.
@@ -611,6 +664,11 @@ func audioDecoder(m *media, s *videoprobe.Stream) (codec.AudioDecoder, error) {
 	ci, err := Available(CodecID(s.Codec), Decode)
 	if err != nil {
 		return nil, err
+	}
+	if m.ts != nil {
+		if err := tsReadable(s.Codec, m.tsStream(s)); err != nil {
+			return nil, err
+		}
 	}
 	switch ci.ID {
 	case "pcm":

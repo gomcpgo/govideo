@@ -35,10 +35,6 @@ func TestMatrixRotation(t *testing.T) {
 }
 
 func TestUnsupportedFormats(t *testing.T) {
-	ts := make([]byte, 3*188)
-	ts[0], ts[188], ts[376] = 0x47, 0x47, 0x47
-	m2ts := make([]byte, 3*192)
-	m2ts[4], m2ts[196], m2ts[388] = 0x47, 0x47, 0x47
 	pad := func(s string) []byte { return append([]byte(s), make([]byte, 64)...) }
 	for _, c := range []struct {
 		format string
@@ -53,8 +49,6 @@ func TestUnsupportedFormats(t *testing.T) {
 		{"heif", pad("\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1")},
 		{"asf", pad("\x30\x26\xb2\x75\x8e\x66\xcf\x11")},
 		{"flv", pad("FLV\x01\x05")},
-		{"mpegts", ts},
-		{"mpegts", m2ts},
 	} {
 		_, err := Probe(context.Background(), bytes.NewReader(c.data), int64(len(c.data)))
 		var uf *UnsupportedFormatError
@@ -81,6 +75,16 @@ func TestUnsupportedFormats(t *testing.T) {
 	for _, in := range [][]byte{pad("ID3\x04\x00\x00"), pad("\xff\xfb\x90\x00")} {
 		if _, err := Probe(context.Background(), bytes.NewReader(in), int64(len(in))); err != ErrUnknownFormat {
 			t.Errorf("%q: %v, want ErrUnknownFormat", in[:6], err)
+		}
+	}
+	// Transport packets with no program in them are a file that cannot be read.
+	ts := make([]byte, 3*188)
+	ts[0], ts[188], ts[376] = 0x47, 0x47, 0x47
+	m2ts := make([]byte, 3*192)
+	m2ts[4], m2ts[196], m2ts[388] = 0x47, 0x47, 0x47
+	for _, in := range [][]byte{ts, m2ts} {
+		if _, err := Probe(context.Background(), bytes.NewReader(in), int64(len(in))); err == nil || !strings.HasPrefix(err.Error(), "mpegts: ") {
+			t.Errorf("packets of %d bytes: %v, want an error from the transport stream reader", len(in)/3, err)
 		}
 	}
 	// A lone 0x47 is not a transport stream.

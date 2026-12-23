@@ -254,47 +254,47 @@ func (p *H264Pictures) sliceHeader(nal []byte, idr bool) (*h264SPS, h264Slice, b
 // picTimingStruct returns the pic_struct of the picture timing message in an
 // SEI NAL unit (H.264 §7.3.2.3.1, §D.1.3), if it has one.
 func picTimingStruct(nal []byte, sps *h264SPS) (int, bool) {
-	// Picture timing comes first in practice; a long message ahead of it
-	// (user data) is looked past only within this many bytes.
+	m, ok := seiMessage(nal, 1)
+	if !ok {
+		return 0, false
+	}
+	r := bits.NewReader(m)
+	if sps.cpbDpbDelays {
+		r.Skip(sps.cpbDelayBits + sps.dpbDelayBits)
+	}
+	ps := int(r.U(4))
+	return ps, r.Err() == nil
+}
+
+// seiMessage returns the first message of the type given in an SEI NAL unit.
+func seiMessage(nal []byte, want int) ([]byte, bool) {
+	// The messages looked for come first in practice; a long message ahead of
+	// them (user data) is looked past only within this many bytes.
 	b := bits.RemoveEmulationPrevention(nal[1:min(len(nal), 4097)])
 	for len(b) >= 2 {
-		var typ, size int
-		for {
-			if len(b) == 0 {
-				return 0, false
-			}
-			c := b[0]
-			b = b[1:]
-			typ += int(c)
-			if c != 0xff {
-				break
-			}
-		}
-		for {
-			if len(b) == 0 {
-				return 0, false
-			}
-			c := b[0]
-			b = b[1:]
-			size += int(c)
-			if c != 0xff {
-				break
+		var head [2]int // type and size, each in bytes of 255 and a last one
+		for i := range head {
+			for {
+				if len(b) == 0 {
+					return nil, false
+				}
+				c := b[0]
+				b = b[1:]
+				head[i] += int(c)
+				if c != 0xff {
+					break
+				}
 			}
 		}
-		if size > len(b) {
-			return 0, false
+		if head[1] > len(b) {
+			return nil, false
 		}
-		if typ == 1 {
-			r := bits.NewReader(b[:size])
-			if sps.cpbDpbDelays {
-				r.Skip(sps.cpbDelayBits + sps.dpbDelayBits)
-			}
-			ps := int(r.U(4))
-			return ps, r.Err() == nil
+		if head[0] == want {
+			return b[:head[1]], true
 		}
-		b = b[size:]
+		b = b[head[1]:]
 	}
-	return 0, false
+	return nil, false
 }
 
 // FieldOrder says what the frame decoded from a sample holds.
